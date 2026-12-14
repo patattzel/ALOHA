@@ -8,7 +8,7 @@
 
 Non-programmers do not want to operate a software engineering IDE. They want to **describe, shape, and safely run their own web app**.
 
-All underlying engineering mechanics (OpenResty, Lapis, Lua, HTMX, Git, CLI JSON streams, SQLite WAL, Nginx logs, OIDC headers) stay **invisible by default** — and are available on demand behind a discreet **Expert Mode** toggle.
+All underlying engineering mechanics (OpenResty, Lapis, Lua, HTMX, Git, CLI JSON streams, SQLite WAL, Nginx logs, OIDC headers) stay **invisible by default** and are available on demand via the **Code** toggle.
 
 ### Vocabulary Translation Table (Engineering → Plain Language)
 
@@ -41,6 +41,11 @@ All underlying engineering mechanics (OpenResty, Lapis, Lua, HTMX, Git, CLI JSON
 
 ---
 
+3. **Sam (Web Developer)**
+   - *Goal:* Inspect a generated page, refine the styles by hand and review exactly what will change before publishing.
+   - *Workflow:* Open **Code** within Design. Pick an element in the preview, insert its selector into the stylesheet and check the result at desktop, tablet and phone widths. Save a version, compare it with the published design and return to chat without switching sites.
+   - *Guardrails:* Keep unsaved edits across file and panel switches. Require a save or discard before publishing or restoring. Distinguish editable files, read-only samples and simulated logs.
+
 ## 3. Information Architecture (Radically Reduced to 4 Tabs)
 
 Instead of dense sidebars and developer toolbars, the Studio uses a **calm topbar + exactly 4 primary tabs**:
@@ -63,7 +68,7 @@ flowchart LR
 3. **Publish Control:**
    - **Safe Mode (default for shared/public sites):** Pending count badge + primary **Publish** button.
    - **Turbo-ALOHA Mode (default for private sites):** Subtle **⚡ Instant Live** pill.
-4. **Expert Mode Toggle (`</>`):** Unobtrusive right-aligned toggle revealing `app.lua`, `AGENTS.md`, Git history, and raw CLI streams.
+4. **Code toggle (`</>`):** Switches the chat pane to developer tools with the same preview. The prototype supports editing CSS and `AGENTS.md`, inspecting HTML and example Lua, comparing changes and reading simulated CLI events.
 
 ---
 
@@ -136,4 +141,4 @@ Autonomous background agents can feel unsettling to non-programmers unless they 
 
 ## 7. Interactive Prototype
 
-Open [`docs/ux-prototype.html`](ux-prototype.html) directly in any modern browser to click through all four tabs, the 3-step onboarding wizard, Click-to-Edit element selection, live self-healing simulation, 2-way Time Machine restore, and Expert Mode.
+Open [`docs/ux-prototype.html`](ux-prototype.html) directly in any modern browser to click through all four tabs, the 3-step onboarding wizard, Click-to-Edit element selection, live self-healing simulation, 2-way Time Machine restore, and the Code workspace.
