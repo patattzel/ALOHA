@@ -71,6 +71,77 @@
       "creationDate": "Mon, 14 Dec 2026 19:38:37 GMT",
       "ts": "Mon, 14 Dec 2026 19:38:37 GMT",
       "publishState": "published"
+    },
+    "0.2.0": {
+      "manifest": {
+        "id": "org.alohastudio.cloudronapp",
+        "title": "ALOHA Studio",
+        "author": "ALOHA Studio Contributors",
+        "tagline": "Build & host self-healing live OpenResty/Lapis/HTMX web apps with your favorite AI CLI",
+        "description": "ALOHA Studio brings André Staltz's **ALOHA Stack** (Agents, Lapis/Lua, OpenResty, HTMX, Alpine.js) to Cloudron 10+ as a calm, no-jargon workspace for building and hosting live web apps—including full multi-page apps with user login, RBAC, password resets, and email workflows.\n\n### Highlights\n\n- **1 ALOHA Site = 1 Cloudron Installation:** Native Cloudron backups, staging clones, dedicated `sendmail` & `recvmail` mailboxes, and SQLite WAL or PostgreSQL 18 per site.\n- **Defense-in-Depth Security:** Dual-origin isolation (`httpPort` 3000 Studio with Cloudron OIDC vs. `httpPorts` 3001 Live App), 2-user container separation (`cloudron` vs. `aloha-app` with `--no-new-privs`), Credential-Injecting LLM Proxy with daily spend caps, SSRF outbound proxy, and a < 20 ms Pre-Serve Lua Gate.\n- **Complex Sites Out of the Box:** Built-in `aloha.auth` (registration, `scrypt` passwords, HTTP-only sessions, CSRF protection, password resets, magic links, admin/member roles), `aloha.mail`, `aloha.http`, `aloha.cron`, and `aloha.storage`.\n- **Bring Your Own LLM CLI:** OpenCode pre-installed, 1-click installer for Claude Code, Codex CLI, and Gemini CLI, ACP JSON-RPC support, plus built-in Direct Provider / Cloudron Ollama support.\n- **Code + DB Time Machine & Appearance Studio:** 2-way restore (*Design & Features Only* vs. *Full incl. Data*), zero-cost CSS token presets, Click-to-Edit inspector, and hardened self-healing with a 3-attempt circuit breaker.",
+        "changelog": "- **Google Antigravity CLI (`agy`) First-Class Support (Stage 1):** 1-click installation via official `install.sh --dir`, guided headless OAuth sign-in (`agy login --no-browser` URL + code dialog), live status check (`agy login --status`), and native `agy acp` agent execution using your Antigravity account.\n- **Kernbox Interactive CLI Web-Terminal (Stage 2):** Built-in PTY terminal modal over authenticated Studio WebSocket with presets for `agy login`, `agy`, `claude`, `codex`, `gemini`, `opencode`, and sandboxed `bash`, plus automatic clickable OAuth URL detection.\n- **3-User Credential Isolation:** Dedicated `aloha-agent` (UID/GID `2001`) with persistent `/app/data/agent-home` (`0700`) so personal CLI OAuth tokens survive container restarts/backups while remaining unreachable from both the live OpenResty app (`aloha-app`, UID `2000`) and isolated from Studio secrets (`cloudron`, UID `1000`).\n- **Studio UI & ALOHA Craft Overhaul:** Warm tactile linen-and-ink palette inspired by André Staltz's calm, human-scale ALOHA philosophy; eliminated the 2280px preview horizontal blowout (tokens stripped from preview chrome + proper CSS Grid `minmax(0, 1fr)` containment), fixed topbar overflow/overlap at 1024px–1280px, fixed sign-in error wrapping, modal scroll bounds, and slider track styling.",
+        "postInstallMessage": "<sso>\nSign in directly with your Cloudron account to open ALOHA Studio, connect your preferred AI CLI or API key (or import an encrypted AI Profile), and launch your first ALOHA site.\n</sso>\n<nosso>\nALOHA Studio has local authentication enabled because Cloudron SSO was disabled during installation. Configure `ALOHA_DEV_AUTH` or reinstall with Cloudron SSO enabled for team login.\n</nosso>\n\n### Dual-Origin Setup\n\n- **ALOHA Studio (Primary Domain, Port 3000):** Protected control plane for building, restoring versions, inspecting tables/users/mail, and managing AI credentials.\n- **Live ALOHA App (`LIVE_DOMAIN`, Port 3001):** Isolated origin serving your live site and visitors with zero access to Studio OIDC cookies or secrets.\n\n### Email & Internal AI Endpoints\n\n- Outgoing (`sendmail`) and incoming (`recvmail` -> `/_hooks/mail`) email work automatically once configured in Cloudron's app Email settings.\n- To connect a local Cloudron Ollama or LiteLLM instance, add its internal hostname under **Share & AI -> Allowed Internal Hosts** (or set `ALOHA_ALLOWED_INTERNAL_HOSTS` in Cloudron `env`).",
+        "version": "0.2.0",
+        "manifestVersion": 2,
+        "minBoxVersion": "10.0.0",
+        "httpPort": 3000,
+        "httpPorts": {
+          "LIVE_DOMAIN": {
+            "title": "Live App Domain",
+            "description": "Dedicated origin for serving your ALOHA web app isolated from Studio OIDC cookies",
+            "containerPort": 3001,
+            "defaultValue": "app"
+          }
+        },
+        "healthCheckPath": "/health",
+        "memoryLimit": 1073741824,
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA/2bf813328d18c10f1b82f59fa5291787e2b7eb9d/logo.png",
+        "mediaLinks": [
+          "https://raw.githubusercontent.com/patattzel/ALOHA/2bf813328d18c10f1b82f59fa5291787e2b7eb9d/logo.png"
+        ],
+        "addons": {
+          "localstorage": {
+            "sqlite": {
+              "paths": [
+                "/app/data/studio/events.db",
+                "/app/data/app/data/app.db"
+              ]
+            }
+          },
+          "oidc": {
+            "loginRedirectUri": "/auth/callback",
+            "logoutRedirectUri": "/"
+          },
+          "sendmail": {
+            "optional": true,
+            "supportsDisplayName": true
+          },
+          "recvmail": {},
+          "postgresql": {
+            "optional": true
+          }
+        },
+        "tags": [
+          "ai",
+          "nocode",
+          "aloha",
+          "openresty",
+          "lapis",
+          "htmx",
+          "agents"
+        ],
+        "website": "https://github.com/patattzel/ALOHA",
+        "documentationUrl": "https://github.com/patattzel/ALOHA#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA/tree/2bf813328d18c10f1b82f59fa5291787e2b7eb9d",
+        "packagerName": "patattzel",
+        "packagerUrl": "https://github.com/patattzel",
+        "contactEmail": "patattzel@users.noreply.github.com",
+        "dockerImage": "ghcr.io/patattzel/aloha-studio@sha256:3cd9b0d5e41a3e6108cac79d16145ff913adc42dea29884e8653d7e5a1d6c780"
+      },
+      "creationDate": "Mon, 14 Dec 2026 20:15:51 GMT",
+      "ts": "Mon, 14 Dec 2026 20:15:51 GMT",
+      "publishState": "published"
     }
   }
 }
