@@ -181,16 +181,37 @@ export class LauncherDaemon {
     });
     child.stdout.on("data", () => undefined);
     child.stderr.on("data", () => undefined);
-    this.services.set(spec.id, child);
-    child.once("exit", () => {
-      if (this.services.get(spec.id) === child) {
-        this.services.delete(spec.id);
-      }
+    return await new Promise<{ pid: number }>((resolvePromise, rejectPromise) => {
+      let settled = false;
+      child.on("error", (err) => {
+        if (this.services.get(spec.id) === child) {
+          this.services.delete(spec.id);
+        }
+        if (!settled) {
+          settled = true;
+          rejectPromise(new Error(`Failed to start ${spec.id} (${spec.command}): ${err.message}`));
+        }
+      });
+      child.once("spawn", () => {
+        if (!child.pid) {
+          if (!settled) {
+            settled = true;
+            rejectPromise(new Error(`Failed to start ${spec.id} (${spec.command})`));
+          }
+          return;
+        }
+        this.services.set(spec.id, child);
+        child.once("exit", () => {
+          if (this.services.get(spec.id) === child) {
+            this.services.delete(spec.id);
+          }
+        });
+        if (!settled) {
+          settled = true;
+          resolvePromise({ pid: child.pid });
+        }
+      });
     });
-    if (!child.pid) {
-      throw new Error(`Failed to start ${spec.id}`);
-    }
-    return { pid: child.pid };
   }
 
   private async runTask(spec: RuntimeOneShotSpec): Promise<{

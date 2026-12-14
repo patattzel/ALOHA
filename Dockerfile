@@ -13,9 +13,21 @@ RUN set -eux; \
       luajit libluajit-5.1-dev lua5.1 liblua5.1-0-dev luarocks \
       libssl-dev util-linux; \
     curl -fsSL https://openresty.org/package/pubkey.gpg | gpg --batch --yes --dearmor -o /usr/share/keyrings/openresty.gpg; \
-    echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/openresty.gpg] http://openresty.org/package/ubuntu $(lsb_release -sc) main" > /etc/apt/sources.list.d/openresty.list; \
+    ARCH="$(dpkg --print-architecture)"; \
+    CODENAME="$(. /etc/os-release && echo "${VERSION_CODENAME:-noble}")"; \
+    case "${CODENAME}" in \
+      focal|jammy|noble) ;; \
+      *) CODENAME="noble" ;; \
+    esac; \
+    if [ "${ARCH}" = "arm64" ]; then \
+      OR_REPO="http://openresty.org/package/arm64/ubuntu"; \
+    else \
+      OR_REPO="http://openresty.org/package/ubuntu"; \
+    fi; \
+    echo "deb [arch=${ARCH} signed-by=/usr/share/keyrings/openresty.gpg] ${OR_REPO} ${CODENAME} main" > /etc/apt/sources.list.d/openresty.list; \
     apt-get update; \
     apt-get install -y --no-install-recommends openresty; \
+    openresty -v; \
     luarocks --lua-version=5.1 install lapis; \
     luarocks --lua-version=5.1 install lsqlite3; \
     luarocks --lua-version=5.1 install etlua; \
@@ -76,7 +88,7 @@ RUN npm run build \
     && npm cache clean --force \
     && chmod 0755 /app/code/start.sh \
     && mkdir -p /app/data /run/aloha /tmp/node-compile-cache \
-    && rm -rf /root/.npm /tmp/node-compile-cache/*
+    && (rm -rf /run/root.npm/* /root/.npm/* /tmp/node-compile-cache/* 2>/dev/null || true)
 
 ENV NODE_ENV="production" \
     PORT="3000" \

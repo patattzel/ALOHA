@@ -82,7 +82,7 @@ for _ in $(seq 1 50); do
 done
 
 # Drop root privileges for Studio Control Plane + Live App Router while keeping supplementary aloha-app GID
-setpriv \
+HOME="${DATA_DIR}/studio" setpriv \
   --reuid="${CLOUDRON_UID}" \
   --regid="${CLOUDRON_GID}" \
   --groups="${APP_GID}" \
