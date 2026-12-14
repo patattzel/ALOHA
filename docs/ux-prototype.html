@@ -1,0 +1,1065 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ALOHA Studio — Interactive UX Prototype</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    :root {
+      --background: #f6f7f9;
+      --sidebar: #eef1f5;
+      --card: #ffffff;
+      --card-border: #e2e8f0;
+      --border: #d8dee9;
+      --foreground: #0f172a;
+      --muted-foreground: #64748b;
+      --placeholder: #94a3b8;
+      --code-foreground: #1e293b;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --success: #16a34a;
+      --warning: #d97706;
+      --error: #dc2626;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --background: #0f141b;
+        --sidebar: #141b24;
+        --card: #19222d;
+        --card-border: #263241;
+        --border: #2d3a4b;
+        --foreground: #f1f5f9;
+        --muted-foreground: #94a3b8;
+        --placeholder: #64748b;
+        --code-foreground: #cbd5e1;
+        --primary: #3b82f6;
+        --primary-foreground: #ffffff;
+        --success: #22c55e;
+        --warning: #f59e0b;
+        --error: #ef4444;
+      }
+    }
+    .inspect-target {
+      transition: outline-color 120ms ease, background-color 120ms ease;
+    }
+    .inspect-mode .inspect-target {
+      cursor: crosshair !important;
+    }
+    .inspect-mode .inspect-target:hover {
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
+      border-radius: 6px;
+    }
+    .inspect-selected {
+      outline: 2px solid var(--primary) !important;
+      outline-offset: 2px;
+      border-radius: 6px;
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(0.85); }
+    }
+    .animate-dot {
+      animation: pulseDot 1.4s ease-in-out infinite;
+    }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased m-0 p-0 min-h-screen flex flex-col font-sans text-sm">
+
+  <!-- Top Prototype Banner -->
+  <div class="bg-[var(--sidebar)] border-b border-[var(--border)] px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+    <div class="flex items-center gap-2 min-w-0">
+      <span class="px-2 py-0.5 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">UX Prototype</span>
+      <span class="text-[var(--muted-foreground)] truncate">ALOHA Studio (1 Cloudron Installation = 1 Site) · Click through all views</span>
+    </div>
+    <div class="flex items-center gap-2">
+      <button id="btn-open-onboarding" class="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-[var(--foreground)] transition cursor-pointer">
+        ✨ Try Onboarding
+      </button>
+      <button id="btn-sim-heal" class="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--warning)] text-[var(--foreground)] transition cursor-pointer">
+        🩺 Simulate Self-Healing
+      </button>
+    </div>
+  </div>
+
+  <!-- Main App Topbar -->
+  <header class="bg-[var(--card)] border-b border-[var(--border)] px-3 sm:px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+    <!-- Left: Brand + Site Identity -->
+    <div class="flex items-center gap-3 min-w-0">
+      <div class="w-8 h-8 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] flex items-center justify-center font-bold text-sm shrink-0">
+        A
+      </div>
+      <div class="min-w-0">
+        <div class="flex items-center gap-2">
+          <span class="font-semibold text-sm truncate">Club Volunteer Plan</span>
+          <span class="hidden sm:inline-flex items-center gap-1 text-xs text-[var(--muted-foreground)] bg-[var(--background)] border border-[var(--border)] px-2 py-0.5 rounded-full">
+            club.example.com ↗
+          </span>
+        </div>
+        <div class="text-xs text-[var(--muted-foreground)] flex items-center gap-2">
+          <span id="active-cli-label">AI: Claude Code (Sonnet)</span>
+          <span>·</span>
+          <span id="budget-mini">Today: $0.14 / $1.00</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Center: 4 Main Tabs -->
+    <nav class="flex items-center gap-1 overflow-x-auto whitespace-nowrap bg-[var(--background)] p-1 rounded-lg border border-[var(--border)] text-xs" role="tablist">
+      <button data-tab="studio" class="nav-tab px-3 py-1.5 rounded-md font-medium transition cursor-pointer bg-[var(--card)] text-[var(--foreground)] shadow-sm">
+        💬 Design
+      </button>
+      <button data-tab="data" class="nav-tab px-3 py-1.5 rounded-md font-medium transition cursor-pointer text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
+        📊 Data & Mail
+      </button>
+      <button data-tab="history" class="nav-tab px-3 py-1.5 rounded-md font-medium transition cursor-pointer text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
+        🕒 Time Machine
+      </button>
+      <button data-tab="settings" class="nav-tab px-3 py-1.5 rounded-md font-medium transition cursor-pointer text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
+        ⚙️ Share & AI
+      </button>
+    </nav>
+
+    <!-- Right: Health Pill + Publish + Expert Toggle -->
+    <div class="flex items-center gap-2">
+      <button id="health-pill" class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border border-[var(--border)] bg-[var(--background)] text-xs hover:border-[var(--primary)] transition cursor-pointer" title="Health & Security Status">
+        <span id="health-dot" class="w-2 h-2 rounded-full bg-[var(--success)]"></span>
+        <span id="health-text" class="hidden md:inline font-medium">All good</span>
+      </button>
+
+      <button id="publish-btn" class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-90 transition cursor-pointer">
+        <span id="publish-label">🚀 Publish</span>
+        <span id="pending-badge" class="px-1.5 py-0.5 rounded-full bg-black/20 text-xs">1</span>
+      </button>
+
+      <button id="expert-toggle" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition cursor-pointer" title="Show code, AGENTS.md & CLI stream">
+        &lt;/&gt; <span class="hidden lg:inline">Expert</span>
+      </button>
+    </div>
+  </header>
+
+  <!-- Health Notification Bar -->
+  <div id="health-bar" class="hidden bg-[var(--card)] border-b border-[var(--border)] px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2">
+    <div class="flex items-center gap-2">
+      <span>🛡️</span>
+      <span id="health-bar-msg">All systems healthy. Last automatic security check 3 min ago: 0 issues. Last Cloudron full backup: Today 03:00.</span>
+    </div>
+    <button id="health-bar-close" class="text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">Close ✕</button>
+  </div>
+
+  <!-- MAIN CONTENT AREA -->
+  <main class="flex-1 flex flex-col min-h-0">
+
+    <!-- ==================== TAB 1: DESIGN (STUDIO) ==================== -->
+    <section id="tab-studio" class="tab-view flex-1 flex flex-col min-h-0">
+      <div class="md:hidden flex items-center gap-1 p-2 bg-[var(--sidebar)] border-b border-[var(--border)] text-xs">
+        <button id="mobile-show-chat" class="flex-1 py-1.5 rounded-md bg-[var(--card)] font-medium border border-[var(--border)] cursor-pointer">💬 Chat</button>
+        <button id="mobile-show-preview" class="flex-1 py-1.5 rounded-md text-[var(--muted-foreground)] cursor-pointer">👁️ Live App</button>
+      </div>
+
+      <div class="flex-1 grid grid-cols-1 md:grid-cols-12 min-h-[580px]">
+        <!-- LEFT PANE: Chat -->
+        <div id="studio-chat-pane" class="md:col-span-5 lg:col-span-4 border-r border-[var(--border)] bg-[var(--sidebar)] flex flex-col min-h-0">
+          <div id="chat-feed" class="flex-1 overflow-y-auto p-3 sm:p-4 space-y-3 text-sm">
+            <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-xl p-3 space-y-2">
+              <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+                <span class="font-medium text-[var(--foreground)]">ALOHA Assistant</span>
+                <span>14:05</span>
+              </div>
+              <p class="text-xs leading-relaxed">
+                Your <strong>Club Volunteer Plan</strong> is already running in preview! Tell me in plain language what to change — or click <strong>🎯 Click to Edit</strong> on the right.
+              </p>
+              <div class="flex flex-wrap gap-1.5 pt-1">
+                <span class="px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--success)]">✓ Table created</span>
+                <span class="px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--success)]">✓ Mail ready</span>
+                <span class="px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--success)]">🛡️ Checked</span>
+              </div>
+            </div>
+
+            <div class="ml-6 bg-[var(--primary)] text-[var(--primary-foreground)] rounded-xl p-3 text-xs leading-relaxed">
+              Add a search filter and show how many volunteer slots are still open.
+            </div>
+
+            <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-xl p-3 space-y-2">
+              <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+                <span class="font-medium text-[var(--foreground)]">Updated in 9 sec</span>
+                <span>~$0.04</span>
+              </div>
+              <p class="text-xs leading-relaxed">
+                I added the <strong>open slots</strong> counter and <strong>instant search filter</strong>. You can test it live on the right.
+              </p>
+              <div class="space-y-1 pt-1 border-t border-[var(--border)] text-xs text-[var(--muted-foreground)]">
+                <div>✓ Added remaining slot count per shift</div>
+                <div>✓ Enabled instant filtering without page reload</div>
+                <div class="text-[var(--success)]">🛡️ Automatic security check passed · Saved to Time Machine</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="px-3 pt-2 pb-1 flex items-center gap-1.5 overflow-x-auto whitespace-nowrap border-t border-[var(--border)] bg-[var(--card)]">
+            <button data-prompt="Switch to a warm green color theme for our sports club" class="quick-prompt px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-xs cursor-pointer">
+              🎨 Green club theme
+            </button>
+            <button data-prompt="Send an automatic confirmation email after signing up" class="quick-prompt px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-xs cursor-pointer">
+              ✉️ Email confirmation
+            </button>
+            <button data-prompt="Add a CSV export button for the organizers" class="quick-prompt px-2.5 py-1 rounded-full border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-xs cursor-pointer">
+              📥 CSV Export
+            </button>
+          </div>
+
+          <div class="p-3 bg-[var(--card)] space-y-2">
+            <div id="selected-chip-row" class="hidden flex items-center gap-1.5">
+              <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--background)] border border-[var(--primary)] text-xs font-medium">
+                <span>🎯</span>
+                <span id="selected-chip-name">Element</span>
+                <button id="clear-chip" class="text-[var(--muted-foreground)] hover:text-[var(--foreground)] ml-1 cursor-pointer">✕</button>
+              </span>
+            </div>
+
+            <form id="chat-form" class="flex items-end gap-2">
+              <textarea id="chat-input" rows="2" placeholder="Describe what you want to change (e.g. 'Make the heading larger')..." class="flex-1 resize-none rounded-lg border border-[var(--border)] bg-[var(--background)] px-3 py-2 text-xs text-[var(--foreground)] placeholder-[var(--placeholder)] focus:outline-none focus:border-[var(--primary)]"></textarea>
+              <button type="submit" class="px-3.5 py-2 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium hover:opacity-90 transition cursor-pointer shrink-0">
+                Send
+              </button>
+            </form>
+          </div>
+        </div>
+
+        <!-- RIGHT PANE: Live Preview + Expert Mode -->
+        <div id="studio-preview-pane" class="hidden md:flex md:col-span-7 lg:col-span-8 flex-col bg-[var(--background)] min-h-0">
+          <div class="px-3 py-2 bg-[var(--card)] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2">
+              <button id="btn-inspect-mode" class="px-2.5 py-1.5 rounded-md border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] font-medium transition cursor-pointer">
+                🎯 Click an element to edit
+              </button>
+              <span id="preview-mode-badge" class="px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]">
+                Preview (only visible to you)
+              </span>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button data-viewport="desktop" class="vp-btn px-2 py-1 rounded bg-[var(--background)] border border-[var(--primary)] cursor-pointer">🖥️ Desktop</button>
+              <button data-viewport="mobile" class="vp-btn px-2 py-1 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)] cursor-pointer">📱 Mobile</button>
+            </div>
+          </div>
+
+          <div class="flex-1 p-3 sm:p-5 overflow-y-auto flex flex-col items-center gap-4">
+            <div id="preview-frame" class="w-full max-w-2xl bg-[var(--card)] border border-[var(--card-border)] rounded-xl shadow-sm overflow-hidden transition-all duration-200">
+              <div class="px-3 py-2 bg-[var(--sidebar)] border-b border-[var(--border)] flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+                <div class="flex items-center gap-1.5">
+                  <span class="w-2.5 h-2.5 rounded-full bg-[var(--error)] opacity-60"></span>
+                  <span class="w-2.5 h-2.5 rounded-full bg-[var(--warning)] opacity-60"></span>
+                  <span class="w-2.5 h-2.5 rounded-full bg-[var(--success)] opacity-60"></span>
+                </div>
+                <span class="font-mono text-xs truncate">https://club.example.com (Isolated Origin · OpenResty Live)</span>
+                <span id="preview-theme-tag" class="text-xs">Default</span>
+              </div>
+
+              <div id="live-app-root" class="p-4 sm:p-5 space-y-4">
+                <div class="inspect-target p-2 -m-2 flex flex-wrap items-center justify-between gap-2" data-element-name='Header "Summer Fest Volunteer Plan"'>
+                  <div>
+                    <h2 id="app-title-el" class="text-base font-bold">Summer Fest 2026 — Volunteer Plan</h2>
+                    <p class="text-xs text-[var(--muted-foreground)]">Community Sports Club · Sign up directly for an open shift</p>
+                  </div>
+                  <div class="flex items-center gap-2">
+                    <span id="mail-badge-app" class="hidden px-2 py-1 rounded-full bg-[var(--background)] border border-[var(--success)] text-[var(--success)] text-xs">✉️ Confirmations on</span>
+                    <button id="app-export-btn" class="hidden px-2.5 py-1 rounded-md border border-[var(--border)] bg-[var(--background)] text-xs cursor-pointer">📥 CSV Export</button>
+                  </div>
+                </div>
+
+                <div class="inspect-target p-2 -m-2 flex flex-wrap gap-2" data-element-name="Search & open slots bar">
+                  <input id="live-search" type="text" placeholder="Search shift (e.g. Grill, Setup, Tickets)..." class="flex-1 min-w-[180px] px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs" />
+                  <span class="px-2.5 py-1.5 rounded-lg bg-[var(--background)] border border-[var(--border)] text-xs text-[var(--muted-foreground)]">
+                    <strong id="open-slots-count" class="text-[var(--foreground)]">5</strong> open slots
+                  </span>
+                </div>
+
+                <div id="shifts-list" class="inspect-target space-y-2 p-2 -m-2" data-element-name="Shifts list"></div>
+
+                <div class="inspect-target p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] space-y-2" data-element-name='Signup form "Quick Sign Up"'>
+                  <div class="text-xs font-semibold">Quick Sign Up</div>
+                  <div class="flex flex-wrap gap-2">
+                    <input id="signup-name" type="text" placeholder="Your name" class="flex-1 min-w-[120px] px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--card)] text-xs" />
+                    <select id="signup-shift" class="px-2.5 py-1.5 rounded border border-[var(--border)] bg-[var(--card)] text-xs">
+                      <option value="0">Tent Setup (Sat 09:00)</option>
+                      <option value="1">Grill Stand (Sat 12:00)</option>
+                      <option value="2">Tickets & Drinks (Sat 15:00)</option>
+                    </select>
+                    <button id="signup-submit" type="button" class="px-3 py-1.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium cursor-pointer">
+                      Sign up
+                    </button>
+                  </div>
+                  <div id="signup-feedback" class="hidden text-xs text-[var(--success)]"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- EXPERT MODE PANEL -->
+            <div id="expert-panel" class="hidden w-full max-w-2xl bg-[var(--card)] border border-[var(--border)] rounded-xl overflow-hidden text-xs">
+              <div class="px-3 py-2 bg-[var(--sidebar)] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 font-mono">
+                  <span class="font-semibold text-[var(--foreground)]">Expert View</span>
+                  <button data-exp="lua" class="exp-tab px-2 py-0.5 rounded bg-[var(--card)] border border-[var(--primary)] cursor-pointer">app.lua</button>
+                  <button data-exp="agents" class="exp-tab px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)] cursor-pointer">AGENTS.md</button>
+                  <button data-exp="cli" class="exp-tab px-2 py-0.5 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)] cursor-pointer">CLI Stream</button>
+                </div>
+                <span class="text-[var(--muted-foreground)] font-mono">lua_code_cache off · OpenResty · Lapis 1.20</span>
+              </div>
+              <pre id="expert-code" class="p-3 overflow-x-auto font-mono text-xs text-[var(--code-foreground)] bg-[var(--background)] leading-relaxed m-0"></pre>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 2: DATA & MAIL ==================== -->
+    <section id="tab-data" class="tab-view hidden flex-1 p-4 sm:p-6 max-w-5xl w-full mx-auto space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 class="text-base font-bold">Data & Email Activity</h1>
+          <p class="text-xs text-[var(--muted-foreground)]">All records stored by your app — editable directly and included in your Cloudron backups.</p>
+        </div>
+        <div class="flex items-center gap-2 text-xs">
+          <button id="btn-add-row" class="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer">+ Add Row</button>
+          <button id="btn-export-csv" class="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] cursor-pointer">📥 Export CSV</button>
+        </div>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-xl overflow-hidden">
+        <div class="px-4 py-2.5 bg-[var(--sidebar)] border-b border-[var(--border)] flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div class="flex items-center gap-2">
+            <span class="font-semibold">Table: Volunteer Shifts</span>
+            <span class="px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]">SQLite WAL · backed up</span>
+          </div>
+          <span class="text-[var(--muted-foreground)]">Live-synced with your app</span>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-left border-collapse text-xs">
+            <thead>
+              <tr class="border-b border-[var(--border)] text-[var(--muted-foreground)] bg-[var(--background)]">
+                <th class="py-2.5 px-4 font-medium">Shift</th>
+                <th class="py-2.5 px-4 font-medium">Time</th>
+                <th class="py-2.5 px-4 font-medium">Signed Up</th>
+                <th class="py-2.5 px-4 font-medium">Open Slots</th>
+              </tr>
+            </thead>
+            <tbody id="data-table-body" class="divide-y divide-[var(--border)]"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-xl p-4 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold">✉️ Dedicated Cloudron Email for This Site</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">Address managed by Cloudron: <code class="font-mono text-[var(--foreground)]">club@example.com</code> (Send & Receive active)</p>
+          </div>
+          <button id="btn-test-mail" class="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-xs cursor-pointer">
+            Send test email
+          </button>
+        </div>
+        <div id="mail-log" class="space-y-2 text-xs">
+          <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] flex flex-wrap justify-between gap-2">
+            <span>📤 <strong>Sent</strong> to sarah@club.org — “Thanks for signing up: Grill Stand (Sat 12:00)”</span>
+            <span class="text-[var(--muted-foreground)]">Today 14:11 · Delivered ✓</span>
+          </div>
+          <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--border)] flex flex-wrap justify-between gap-2">
+            <span>📥 <strong>Received</strong> at club@example.com — “Can I help with setup?” → auto-logged via /_hooks/mail</span>
+            <span class="text-[var(--muted-foreground)]">Today 13:45 · Processed ✓</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== TAB 3: TIME MACHINE ==================== -->
+    <section id="tab-history" class="tab-view hidden flex-1 p-4 sm:p-6 max-w-4xl w-full mx-auto space-y-5">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 class="text-base font-bold">🕒 Time Machine</h1>
+          <p class="text-xs text-[var(--muted-foreground)]">Every edit is saved automatically — roll back safely anytime.</p>
+        </div>
+        <span class="px-3 py-1 rounded-full bg-[var(--card)] border border-[var(--border)] text-xs text-[var(--muted-foreground)]">
+          ☁️ Cloudron full backup: Active (daily 03:00)
+        </span>
+      </div>
+
+      <div id="timeline-list" class="space-y-3"></div>
+    </section>
+
+    <!-- ==================== TAB 4: SHARE & AI ==================== -->
+    <section id="tab-settings" class="tab-view hidden flex-1 p-4 sm:p-6 max-w-4xl w-full mx-auto space-y-5">
+      <div>
+        <h1 class="text-base font-bold">⚙️ Share, Security & AI Assistant</h1>
+        <p class="text-xs text-[var(--muted-foreground)]">Control who can access your site and choose your preferred LLM CLI.</p>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-xl p-4 space-y-3">
+        <h2 class="text-sm font-semibold">1. Who can open this site?</h2>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+          <button data-access="private" class="access-card p-3 rounded-lg border border-[var(--border)] bg-[var(--background)] text-left space-y-1 cursor-pointer">
+            <div class="font-semibold">🔒 Only me</div>
+            <div class="text-[var(--muted-foreground)]">Protected by your Cloudron login</div>
+          </button>
+          <button data-access="team" class="access-card p-3 rounded-lg border-2 border-[var(--primary)] bg-[var(--background)] text-left space-y-1 cursor-pointer">
+            <div class="font-semibold">👥 Cloudron Team</div>
+            <div class="text-[var(--muted-foreground)]">Any signed-in user on your server</div>
+          </button>
+          <button data-access="password" class="access-card p-3 rounded-lg border border-[var(--border)] bg-[var(--background)] text-left space-y-1 cursor-pointer">
+            <div class="font-semibold">🔑 Password</div>
+            <div class="text-[var(--muted-foreground)]">Anyone with link + shared passphrase</div>
+          </button>
+          <button data-access="public" class="access-card p-3 rounded-lg border border-[var(--border)] bg-[var(--background)] text-left space-y-1 cursor-pointer">
+            <div class="font-semibold">🌍 Public</div>
+            <div class="text-[var(--muted-foreground)]">Open to everyone at club.example.com</div>
+          </button>
+        </div>
+
+        <div class="pt-3 border-t border-[var(--border)] flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div>
+            <div class="font-semibold">Publishing Mode</div>
+            <div class="text-[var(--muted-foreground)]">Choose whether edits wait for 1-click Publish or go live immediately.</div>
+          </div>
+          <div class="flex items-center gap-1 bg-[var(--background)] p-1 rounded-lg border border-[var(--border)]">
+            <button id="mode-safe" class="px-3 py-1.5 rounded-md bg-[var(--card)] font-medium shadow-sm cursor-pointer">🛡️ Safe (Preview → Publish)</button>
+            <button id="mode-turbo" class="px-3 py-1.5 rounded-md text-[var(--muted-foreground)] cursor-pointer">⚡ Turbo-ALOHA (Instant Live)</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-xl p-4 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold">2. Bring Your Own LLM CLI & Budget Guard</h2>
+            <p class="text-xs text-[var(--muted-foreground)]">API keys stay inside the encrypted vault — agent processes never see raw credentials.</p>
+          </div>
+          <button id="btn-export-profile" class="px-2.5 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-xs cursor-pointer">
+            📋 Copy AI Profile for other Cloudron sites
+          </button>
+        </div>
+
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+          <label class="space-y-1 block">
+            <span class="font-medium">CLI for Building (Chat)</span>
+            <select id="select-cli-build" class="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)]">
+              <option value="Claude Code (Sonnet)">Claude Code CLI — Sonnet (Subscription / API)</option>
+              <option value="OpenCode (OpenRouter / Ollama)">OpenCode — 75+ providers & local Ollama</option>
+              <option value="Codex CLI (GPT-5)">OpenAI Codex CLI — ChatGPT / API</option>
+              <option value="Gemini CLI (Pro)">Google Gemini CLI — Pro / Flash (ACP)</option>
+              <option value="Custom ACP Agent">Custom ACP Agent (Goose / Pi / Custom)</option>
+            </select>
+          </label>
+          <label class="space-y-1 block">
+            <span class="font-medium">Low-Cost Model for Auto-Review & Self-Healing</span>
+            <select class="w-full px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)]">
+              <option>Claude Haiku / Gemini Flash (~$0.003 per check)</option>
+              <option>Local Cloudron Ollama ($0.00 · 100% private)</option>
+              <option>Same model as Building</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="pt-2 border-t border-[var(--border)] space-y-2 text-xs">
+          <div class="flex items-center justify-between">
+            <span class="font-medium">Daily Budget Limit (pauses autonomous loops if reached)</span>
+            <span id="budget-slider-label" class="font-mono font-semibold">$1.00 / day</span>
+          </div>
+          <input id="budget-slider" type="range" min="0.5" max="10" step="0.5" value="1" class="w-full accent-[var(--primary)]" />
+          <div class="flex items-center justify-between text-[var(--muted-foreground)]">
+            <span>Spent today: $0.14</span>
+            <span>Circuit Breaker: Auto-rollback after 3 failed heals ✓</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-xl p-4 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div>
+          <div class="font-semibold text-sm">📦 Zero Lock-In: You Own Your App</div>
+          <div class="text-[var(--muted-foreground)]">Download the complete standalone OpenResty/Lapis codebase + database as a ZIP anytime.</div>
+        </div>
+        <button id="btn-zip-export" class="px-3.5 py-2 rounded-lg border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] font-medium cursor-pointer">
+          Download Standalone ZIP
+        </button>
+      </div>
+    </section>
+  </main>
+
+  <!-- MODAL: 2-WAY RESTORE -->
+  <div id="restore-modal" class="hidden fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-50">
+    <div class="bg-[var(--card)] border border-[var(--border)] rounded-xl max-w-md w-full p-5 space-y-4 shadow-xl">
+      <div class="space-y-1">
+        <h3 class="text-sm font-bold">Restore this version?</h3>
+        <p id="restore-target-desc" class="text-xs text-[var(--muted-foreground)]"></p>
+      </div>
+      <div class="space-y-2 text-xs">
+        <button id="restore-code-only" class="w-full p-3 rounded-lg border-2 border-[var(--primary)] bg-[var(--background)] text-left space-y-1 hover:opacity-95 cursor-pointer">
+          <div class="font-semibold">🎨 Design & Features Only (Recommended)</div>
+          <div class="text-[var(--muted-foreground)]">All volunteer signups and saved data remain completely untouched.</div>
+        </button>
+        <button id="restore-full" class="w-full p-3 rounded-lg border border-[var(--border)] bg-[var(--background)] text-left space-y-1 hover:border-[var(--warning)] cursor-pointer">
+          <div class="font-semibold">⏪ Full Restore (Code + Data Snapshot)</div>
+          <div class="text-[var(--muted-foreground)]">Reverts both the site and the database to that exact point in time.</div>
+        </button>
+      </div>
+      <div class="flex justify-end">
+        <button id="restore-cancel" class="px-3 py-1.5 rounded-lg border border-[var(--border)] text-xs cursor-pointer">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: ONBOARDING WIZARD -->
+  <div id="onboarding-modal" class="hidden fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+    <div class="bg-[var(--card)] border border-[var(--border)] rounded-2xl max-w-xl w-full p-5 sm:p-6 space-y-5 shadow-2xl">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-2">
+          <span class="w-7 h-7 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] flex items-center justify-center font-bold text-xs">A</span>
+          <span class="font-bold text-sm">Welcome to ALOHA Studio</span>
+        </div>
+        <button id="ob-close" class="text-xs text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer">Skip ✕</button>
+      </div>
+
+      <div class="flex items-center gap-2 text-xs">
+        <span id="ob-ind-1" class="px-2.5 py-1 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] font-medium">1. Connect AI</span>
+        <span class="text-[var(--muted-foreground)]">→</span>
+        <span id="ob-ind-2" class="px-2.5 py-1 rounded-full bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]">2. Pick Idea</span>
+        <span class="text-[var(--muted-foreground)]">→</span>
+        <span id="ob-ind-3" class="px-2.5 py-1 rounded-full bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]">3. Launch</span>
+      </div>
+
+      <div id="ob-step-1" class="space-y-3 text-xs">
+        <p class="text-[var(--muted-foreground)]">Choose your preferred AI CLI. You can switch anytime — your app stays 100% independent.</p>
+        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          <button data-ob-cli="OpenCode (Ready)" class="ob-cli-opt p-3 rounded-lg border-2 border-[var(--primary)] bg-[var(--background)] text-left cursor-pointer">
+            <div class="font-semibold">⚡ OpenCode (Pre-installed)</div>
+            <div class="text-[var(--muted-foreground)]">75+ providers or local Cloudron Ollama</div>
+          </button>
+          <button data-ob-cli="Claude Code" class="ob-cli-opt p-3 rounded-lg border border-[var(--border)] bg-[var(--background)] text-left cursor-pointer">
+            <div class="font-semibold">🟣 Claude Code CLI</div>
+            <div class="text-[var(--muted-foreground)]">Sign in with Claude subscription or API key</div>
+          </button>
+          <button data-ob-cli="Codex CLI" class="ob-cli-opt p-3 rounded-lg border border-[var(--border)] bg-[var(--background)] text-left cursor-pointer">
+            <div class="font-semibold">🟢 OpenAI Codex CLI</div>
+            <div class="text-[var(--muted-foreground)]">ChatGPT subscription or OpenAI API key</div>
+          </button>
+          <button data-ob-cli="Gemini CLI (ACP)" class="ob-cli-opt p-3 rounded-lg border border-[var(--border)] bg-[var(--background)] text-left cursor-pointer">
+            <div class="font-semibold">🔵 Google Gemini CLI</div>
+            <div class="text-[var(--muted-foreground)]">Google account or API key (native ACP)</div>
+          </button>
+        </div>
+        <div class="p-3 rounded-lg bg-[var(--background)] border border-[var(--border)] flex flex-wrap items-center justify-between gap-2">
+          <span class="text-[var(--muted-foreground)]">Already running another ALOHA site on Cloudron?</span>
+          <button id="ob-import-btn" class="px-2.5 py-1 rounded border border-[var(--border)] bg-[var(--card)] font-medium cursor-pointer">📋 Paste AI Profile</button>
+        </div>
+      </div>
+
+      <div id="ob-step-2" class="hidden space-y-3 text-xs">
+        <p class="text-[var(--muted-foreground)]">Describe what you want to build or start from a template:</p>
+        <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          <button data-tpl="Club volunteer schedule with email confirmations" class="ob-tpl p-2.5 rounded-lg border border-[var(--primary)] bg-[var(--background)] text-left cursor-pointer">🤝 Volunteer Plan</button>
+          <button data-tpl="Simple household expense tracker with CSV export" class="ob-tpl p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-left cursor-pointer">💶 Expense Book</button>
+          <button data-tpl="Support inbox that turns incoming emails into tasks" class="ob-tpl p-2.5 rounded-lg border border-[var(--border)] bg-[var(--background)] text-left cursor-pointer">✉️ Mail Tickets</button>
+        </div>
+        <textarea id="ob-idea" rows="3" class="w-full rounded-lg border border-[var(--border)] bg-[var(--background)] p-2.5 text-xs">Club volunteer schedule with email confirmations</textarea>
+        <label class="flex items-center gap-2">
+          <input type="checkbox" checked class="accent-[var(--primary)]" />
+          <span>Enable Cloudron email (<code class="font-mono">club@example.com</code>) for confirmations & incoming messages</span>
+        </label>
+      </div>
+
+      <div id="ob-step-3" class="hidden space-y-3 text-xs">
+        <div class="p-4 rounded-xl bg-[var(--background)] border border-[var(--success)] space-y-2">
+          <div class="font-semibold text-[var(--success)]">✓ Ready to launch!</div>
+          <p class="text-[var(--muted-foreground)]">Your site runs in its own isolated Cloudron container, saves every step in the Time Machine, and automatically heals runtime errors.</p>
+        </div>
+      </div>
+
+      <div class="flex items-center justify-between pt-2 border-t border-[var(--border)] text-xs">
+        <button id="ob-back" class="invisible px-3 py-1.5 rounded-lg border border-[var(--border)] cursor-pointer">← Back</button>
+        <button id="ob-next" class="px-4 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer">Next →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="hidden fixed bottom-4 right-4 bg-[var(--card)] border border-[var(--primary)] text-[var(--foreground)] px-4 py-2.5 rounded-xl shadow-lg text-xs z-50 max-w-sm"></div>
+
+  <script>
+    const state = {
+      inspectMode: false,
+      expertMode: false,
+      expertSubTab: 'lua',
+      selectedElement: null,
+      safeMode: true,
+      pendingChanges: 1,
+      greenTheme: false,
+      mailEnabled: false,
+      csvBtnVisible: false,
+      shifts: [
+        { id: 0, title: 'Tent Setup', time: 'Sat 09:00 – 11:30', people: ['Lukas M.', 'Nina K.'], max: 4 },
+        { id: 1, title: 'Grill Stand', time: 'Sat 12:00 – 15:00', people: ['Sarah B.'], max: 3 },
+        { id: 2, title: 'Tickets & Drinks', time: 'Sat 15:00 – 18:00', people: ['Peter H.'], max: 2 }
+      ],
+      timeline: [
+        { id: 'v4', time: 'Today 14:12', type: 'review', label: 'Automatic Security Check', desc: 'Hardened name input escaping · 0 issues found', live: false },
+        { id: 'v3', time: 'Today 14:11', type: 'user', label: '“Add search filter & open slot counter”', desc: 'Updated live preview (Claude Code · $0.04)', live: false },
+        { id: 'v2', time: 'Today 14:06', type: 'user', label: 'Published Version', desc: 'Initial volunteer plan ready for club members', live: true },
+        { id: 'v1', time: 'Today 14:02', type: 'init', label: 'Site Created', desc: 'Started from Volunteer Plan template with Cloudron Mail', live: false }
+      ],
+      obStep: 1
+    };
+
+    let toastTimer;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.add('hidden'), 3400);
+    }
+
+    function renderShifts() {
+      const q = (document.getElementById('live-search')?.value || '').toLowerCase();
+      const list = document.getElementById('shifts-list');
+      const filtered = state.shifts.filter(s => s.title.toLowerCase().includes(q) || s.time.toLowerCase().includes(q));
+      const openTotal = state.shifts.reduce((sum, s) => sum + Math.max(0, s.max - s.people.length), 0);
+      document.getElementById('open-slots-count').textContent = openTotal;
+
+      list.innerHTML = filtered.map(s => {
+        const free = Math.max(0, s.max - s.people.length);
+        const accent = state.greenTheme ? 'border-[var(--success)]' : 'border-[var(--border)]';
+        return `
+          <div class="p-3 rounded-lg border ${accent} bg-[var(--background)] flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div class="font-semibold text-xs">${s.title} <span class="font-normal text-[var(--muted-foreground)]">· ${s.time}</span></div>
+              <div class="text-xs text-[var(--muted-foreground)]">Signed up: ${s.people.join(', ') || 'Nobody yet'}</div>
+            </div>
+            <span class="px-2 py-0.5 rounded-full text-xs font-medium ${free > 0 ? 'bg-[var(--card)] border border-[var(--success)] text-[var(--success)]' : 'bg-[var(--card)] border border-[var(--border)] text-[var(--muted-foreground)]'}">
+              ${free > 0 ? free + ' open' : 'Full ✓'}
+            </span>
+          </div>
+        `;
+      }).join('');
+
+      document.getElementById('data-table-body').innerHTML = state.shifts.map(s => `
+        <tr class="hover:bg-[var(--background)]">
+          <td class="py-2.5 px-4 font-medium">${s.title}</td>
+          <td class="py-2.5 px-4 text-[var(--muted-foreground)]">${s.time}</td>
+          <td class="py-2.5 px-4">${s.people.join(', ')}</td>
+          <td class="py-2.5 px-4 font-mono">${Math.max(0, s.max - s.people.length)} / ${s.max}</td>
+        </tr>
+      `).join('');
+
+      document.getElementById('mail-badge-app').classList.toggle('hidden', !state.mailEnabled);
+      document.getElementById('app-export-btn').classList.toggle('hidden', !state.csvBtnVisible);
+      document.getElementById('preview-theme-tag').textContent = state.greenTheme ? 'Club Green' : 'Default';
+      document.getElementById('app-title-el').style.color = state.greenTheme ? 'var(--success)' : '';
+    }
+
+    function renderTimeline() {
+      const badgeMap = {
+        user: { icon: '💬', text: 'Your request' },
+        review: { icon: '🛡️', text: 'Security check' },
+        heal: { icon: '🩺', text: 'Self-healing' },
+        init: { icon: '✨', text: 'Start' }
+      };
+      document.getElementById('timeline-list').innerHTML = state.timeline.map(item => {
+        const b = badgeMap[item.type] || badgeMap.user;
+        return `
+          <div class="bg-[var(--card)] border ${item.live ? 'border-[var(--success)]' : 'border-[var(--card-border)]'} rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div class="space-y-1 min-w-0">
+              <div class="flex flex-wrap items-center gap-2 text-xs">
+                <span class="px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--border)]">${b.icon} ${b.text}</span>
+                <span class="text-[var(--muted-foreground)]">${item.time}</span>
+                ${item.live ? '<span class="px-2 py-0.5 rounded-full bg-[var(--background)] border border-[var(--success)] text-[var(--success)] font-medium">🚀 Currently live</span>' : ''}
+              </div>
+              <div class="text-sm font-semibold">${item.label}</div>
+              <div class="text-xs text-[var(--muted-foreground)]">${item.desc}</div>
+            </div>
+            <button data-restore-id="${item.id}" class="restore-btn px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-xs font-medium cursor-pointer shrink-0">
+              Restore
+            </button>
+          </div>
+        `;
+      }).join('');
+
+      document.querySelectorAll('.restore-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const item = state.timeline.find(t => t.id === btn.dataset.restoreId);
+          document.getElementById('restore-target-desc').textContent = `${item.time} — ${item.label}`;
+          document.getElementById('restore-modal').classList.remove('hidden');
+        });
+      });
+    }
+
+    function renderExpertCode() {
+      const samples = {
+        lua: `-- /app/data/app/repo/app.lua (Live via lua_code_cache off)
+local lapis = require("lapis")
+local db    = require("lapis.db.sqlite")
+local mail  = require("aloha.mail") -- Cloudron sendmail bridge (zero raw SMTP creds)
+
+local app = lapis.Application()
+app:post("/signup", function(self)
+  db.insert("signups", { shift_id = self.params.shift, name = self.params.name })
+  ${state.mailEnabled ? 'mail.send({ to = self.params.email, subject = "Signup confirmed!" })' : '-- mail.send(...) available via Cloudron sendmail'}
+  return { redirect_to = "/" }
+end)
+return app`,
+        agents: `# AGENTS.md (ALOHA Studio Rules)
+- Stack: OpenResty + Lapis 1.20 (SQLite WAL) + vendored HTMX 2 & Alpine.js 3
+- Zero build steps. Save files directly in /app/data/app/repo/.
+- Security: Safe Mode active (no ffi/os.execute). Use aloha.mail, aloha.auth, aloha.cron.
+- Audit Git: Auto-committed with Model + Cost metadata after <20 ms luajit pre-serve gate.`,
+        cli: `[14:11:02] acp -> claude-code (sonnet, isolated uid=2000 aloha-app)
+[14:11:04] tool: edit /app/data/app/repo/views/index.etlua (+18 -4)
+[14:11:07] gate: luajit -bl syntax OK (8 ms) · static security scan OK (4 ms)
+[14:11:08] git: commit a91f3c2 "Add search filter & open slots" + sqlite snapshot (142 KB zst)
+[14:11:10] auto-review (haiku): 1 minor escaping fix [auto-review] · $0.003`
+      };
+      document.getElementById('expert-code').textContent = samples[state.expertSubTab];
+    }
+
+    function updatePublishUI() {
+      const label = document.getElementById('publish-label');
+      const badge = document.getElementById('pending-badge');
+      const modeBadge = document.getElementById('preview-mode-badge');
+      if (!state.safeMode) {
+        label.textContent = '⚡ Instant Live';
+        badge.classList.add('hidden');
+        modeBadge.textContent = 'Live for visitors (Turbo-ALOHA)';
+      } else {
+        label.textContent = state.pendingChanges > 0 ? '🚀 Publish' : '✓ Up to date';
+        badge.textContent = state.pendingChanges;
+        badge.classList.toggle('hidden', state.pendingChanges === 0);
+        modeBadge.textContent = state.pendingChanges > 0 ? 'Preview (unpublished edits)' : 'In sync with live site';
+      }
+    }
+
+    document.querySelectorAll('.nav-tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const target = btn.dataset.tab;
+        document.querySelectorAll('.tab-view').forEach(v => v.classList.add('hidden'));
+        document.getElementById('tab-' + target).classList.remove('hidden');
+        document.querySelectorAll('.nav-tab').forEach(b => {
+          const active = b.dataset.tab === target;
+          b.className = 'nav-tab px-3 py-1.5 rounded-md font-medium transition cursor-pointer ' +
+            (active ? 'bg-[var(--card)] text-[var(--foreground)] shadow-sm' : 'text-[var(--muted-foreground)] hover:text-[var(--foreground)]');
+        });
+      });
+    });
+
+    document.getElementById('mobile-show-chat').addEventListener('click', () => {
+      document.getElementById('studio-chat-pane').classList.remove('hidden');
+      document.getElementById('studio-preview-pane').classList.add('hidden');
+      document.getElementById('mobile-show-chat').className = 'flex-1 py-1.5 rounded-md bg-[var(--card)] font-medium border border-[var(--border)] cursor-pointer';
+      document.getElementById('mobile-show-preview').className = 'flex-1 py-1.5 rounded-md text-[var(--muted-foreground)] cursor-pointer';
+    });
+    document.getElementById('mobile-show-preview').addEventListener('click', () => {
+      document.getElementById('studio-chat-pane').classList.add('hidden');
+      document.getElementById('studio-preview-pane').classList.remove('hidden');
+      document.getElementById('studio-preview-pane').classList.add('flex');
+      document.getElementById('mobile-show-preview').className = 'flex-1 py-1.5 rounded-md bg-[var(--card)] font-medium border border-[var(--border)] cursor-pointer';
+      document.getElementById('mobile-show-chat').className = 'flex-1 py-1.5 rounded-md text-[var(--muted-foreground)] cursor-pointer';
+    });
+
+    const inspectBtn = document.getElementById('btn-inspect-mode');
+    const liveRoot = document.getElementById('live-app-root');
+    function setInspectMode(on) {
+      state.inspectMode = on;
+      liveRoot.classList.toggle('inspect-mode', on);
+      inspectBtn.classList.toggle('border-[var(--primary)]', on);
+      inspectBtn.classList.toggle('bg-[var(--primary)]', on);
+      inspectBtn.classList.toggle('text-[var(--primary-foreground)]', on);
+      inspectBtn.textContent = on ? '🎯 Click any section below…' : '🎯 Click an element to edit';
+    }
+    inspectBtn.addEventListener('click', () => setInspectMode(!state.inspectMode));
+
+    document.querySelectorAll('.inspect-target').forEach(el => {
+      el.addEventListener('click', (e) => {
+        if (!state.inspectMode) return;
+        e.preventDefault();
+        e.stopPropagation();
+        document.querySelectorAll('.inspect-selected').forEach(x => x.classList.remove('inspect-selected'));
+        el.classList.add('inspect-selected');
+        state.selectedElement = el.dataset.elementName;
+        document.getElementById('selected-chip-name').textContent = state.selectedElement;
+        document.getElementById('selected-chip-row').classList.remove('hidden');
+        setInspectMode(false);
+        document.getElementById('chat-input').focus();
+        showToast('Selected: ' + state.selectedElement);
+      });
+    });
+
+    document.getElementById('clear-chip').addEventListener('click', () => {
+      state.selectedElement = null;
+      document.getElementById('selected-chip-row').classList.add('hidden');
+      document.querySelectorAll('.inspect-selected').forEach(x => x.classList.remove('inspect-selected'));
+    });
+
+    document.querySelectorAll('.vp-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mobile = btn.dataset.viewport === 'mobile';
+        const frame = document.getElementById('preview-frame');
+        frame.classList.toggle('max-w-sm', mobile);
+        frame.classList.toggle('max-w-2xl', !mobile);
+        document.querySelectorAll('.vp-btn').forEach(b => {
+          const active = b === btn;
+          b.classList.toggle('border-[var(--primary)]', active);
+          b.classList.toggle('border-[var(--border)]', !active);
+          b.classList.toggle('text-[var(--muted-foreground)]', !active);
+        });
+      });
+    });
+
+    function submitPrompt(text) {
+      if (!text.trim()) return;
+      const feed = document.getElementById('chat-feed');
+      const prefix = state.selectedElement ? `<div class="text-xs opacity-80 mb-1">🎯 ${state.selectedElement}</div>` : '';
+      feed.insertAdjacentHTML('beforeend', `<div class="ml-6 bg-[var(--primary)] text-[var(--primary-foreground)] rounded-xl p-3 text-xs leading-relaxed">${prefix}${text}</div>`);
+
+      const lower = text.toLowerCase();
+      let summary = 'Applied your change live in the preview and saved a Time Machine checkpoint.';
+      if (lower.includes('green') || lower.includes('color') || lower.includes('theme')) {
+        state.greenTheme = true;
+        summary = 'Switched to the <strong>Club Green</strong> theme — visible immediately on the right!';
+      } else if (lower.includes('mail') || lower.includes('email')) {
+        state.mailEnabled = true;
+        summary = 'Automatic <strong>confirmation emails</strong> via your Cloudron mailbox (<code>club@example.com</code>) are now enabled.';
+      } else if (lower.includes('csv') || lower.includes('export')) {
+        state.csvBtnVisible = true;
+        summary = 'Added the <strong>CSV Export</strong> button to the top-right header of your app.';
+      }
+
+      state.pendingChanges += 1;
+      state.timeline.unshift({
+        id: 'v' + (state.timeline.length + 1),
+        time: 'Just now',
+        type: 'user',
+        label: '“' + text.slice(0, 52) + (text.length > 52 ? '…' : '') + '”',
+        desc: 'Updated live · Syntax & security gate passed (~$0.03)',
+        live: !state.safeMode
+      });
+
+      setTimeout(() => {
+        feed.insertAdjacentHTML('beforeend', `
+          <div class="bg-[var(--card)] border border-[var(--card-border)] rounded-xl p-3 space-y-2">
+            <div class="flex items-center justify-between text-xs text-[var(--muted-foreground)]">
+              <span class="font-medium text-[var(--foreground)]">Live updated (0 ms restart)</span>
+              <span>~$0.03</span>
+            </div>
+            <p class="text-xs leading-relaxed">${summary}</p>
+            <div class="text-xs text-[var(--success)] pt-1 border-t border-[var(--border)]">
+              🛡️ Security check passed · Saved to Time Machine
+            </div>
+          </div>
+        `);
+        feed.scrollTop = feed.scrollHeight;
+        renderShifts();
+        renderTimeline();
+        renderExpertCode();
+        updatePublishUI();
+      }, 300);
+
+      document.getElementById('chat-input').value = '';
+      if (state.selectedElement) document.getElementById('clear-chip').click();
+      feed.scrollTop = feed.scrollHeight;
+    }
+
+    document.getElementById('chat-form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      submitPrompt(document.getElementById('chat-input').value);
+    });
+    document.querySelectorAll('.quick-prompt').forEach(btn => btn.addEventListener('click', () => submitPrompt(btn.dataset.prompt)));
+    document.getElementById('live-search').addEventListener('input', renderShifts);
+
+    document.getElementById('signup-submit').addEventListener('click', () => {
+      const nameEl = document.getElementById('signup-name');
+      const idx = Number(document.getElementById('signup-shift').value);
+      const name = nameEl.value.trim() || 'Anna S.';
+      state.shifts[idx].people.push(name);
+      nameEl.value = '';
+      renderShifts();
+      const fb = document.getElementById('signup-feedback');
+      fb.textContent = `✓ ${name} signed up!` + (state.mailEnabled ? ' Confirmation email sent via Cloudron.' : '');
+      fb.classList.remove('hidden');
+      setTimeout(() => fb.classList.add('hidden'), 3000);
+    });
+
+    document.getElementById('publish-btn').addEventListener('click', () => {
+      if (!state.safeMode) {
+        showToast('⚡ Turbo-ALOHA is active — edits are already live.');
+        return;
+      }
+      state.pendingChanges = 0;
+      state.timeline.forEach((t, i) => t.live = (i === 0));
+      updatePublishUI();
+      renderTimeline();
+      showToast('🚀 Published! Visitors on club.example.com now see the latest version.');
+    });
+
+    document.getElementById('health-pill').addEventListener('click', () => document.getElementById('health-bar').classList.toggle('hidden'));
+    document.getElementById('health-bar-close').addEventListener('click', () => document.getElementById('health-bar').classList.add('hidden'));
+
+    document.getElementById('btn-sim-heal').addEventListener('click', () => {
+      const dot = document.getElementById('health-dot');
+      const txt = document.getElementById('health-text');
+      const bar = document.getElementById('health-bar');
+      const msg = document.getElementById('health-bar-msg');
+      dot.className = 'w-2 h-2 rounded-full bg-[var(--warning)] animate-dot';
+      txt.textContent = 'Self-healing…';
+      bar.classList.remove('hidden');
+      msg.textContent = '🩺 Browser error reported (/__errors): Empty date field on CSV export. Self-healing agent is diagnosing & patching…';
+
+      setTimeout(() => {
+        dot.className = 'w-2 h-2 rounded-full bg-[var(--success)]';
+        txt.textContent = 'All good';
+        msg.textContent = '✓ Self-healing finished (11 sec): Export bug fixed & verified. Saved to Time Machine.';
+        state.timeline.unshift({
+          id: 'v' + (state.timeline.length + 1),
+          time: 'Just now',
+          type: 'heal',
+          label: 'Auto-fixed: Empty date field during CSV export',
+          desc: 'Self-healing (Haiku · $0.004) · Verified error-free ✓',
+          live: !state.safeMode
+        });
+        renderTimeline();
+        showToast('🩺 Self-healing succeeded — issue fixed automatically!');
+      }, 1700);
+    });
+
+    document.getElementById('expert-toggle').addEventListener('click', () => {
+      state.expertMode = !state.expertMode;
+      document.getElementById('expert-panel').classList.toggle('hidden', !state.expertMode);
+      document.getElementById('expert-toggle').classList.toggle('border-[var(--primary)]', state.expertMode);
+      if (state.expertMode) {
+        renderExpertCode();
+        showToast('Expert View enabled (app.lua, AGENTS.md & CLI stream)');
+      }
+    });
+
+    document.querySelectorAll('.exp-tab').forEach(btn => {
+      btn.addEventListener('click', () => {
+        state.expertSubTab = btn.dataset.exp;
+        document.querySelectorAll('.exp-tab').forEach(b => {
+          const active = b === btn;
+          b.className = 'exp-tab px-2 py-0.5 rounded cursor-pointer ' +
+            (active ? 'bg-[var(--card)] border border-[var(--primary)]' : 'bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]');
+        });
+        renderExpertCode();
+      });
+    });
+
+    document.getElementById('btn-add-row').addEventListener('click', () => {
+      state.shifts.push({ id: state.shifts.length, title: 'Cleanup Crew', time: 'Sun 10:00 – 12:00', people: [], max: 4 });
+      renderShifts();
+      showToast('Added shift “Cleanup Crew”.');
+    });
+    document.getElementById('btn-export-csv').addEventListener('click', () => showToast('📥 Downloaded volunteer-shifts.csv'));
+    document.getElementById('btn-test-mail').addEventListener('click', () => {
+      document.getElementById('mail-log').insertAdjacentHTML('afterbegin', `
+        <div class="p-2.5 rounded-lg bg-[var(--background)] border border-[var(--success)] flex flex-wrap justify-between gap-2">
+          <span>📤 <strong>Test email sent</strong> from club@example.com (Cloudron SMTP · DKIM ✓)</span>
+          <span class="text-[var(--success)]">Just now</span>
+        </div>
+      `);
+      showToast('✉️ Test email sent via Cloudron!');
+    });
+
+    document.getElementById('restore-cancel').addEventListener('click', () => document.getElementById('restore-modal').classList.add('hidden'));
+    document.getElementById('restore-code-only').addEventListener('click', () => {
+      document.getElementById('restore-modal').classList.add('hidden');
+      showToast('🎨 Design & features restored — all database records kept intact!');
+    });
+    document.getElementById('restore-full').addEventListener('click', () => {
+      document.getElementById('restore-modal').classList.add('hidden');
+      showToast('⏪ Full rollback complete (code + database snapshot restored)!');
+    });
+
+    document.querySelectorAll('.access-card').forEach(card => {
+      card.addEventListener('click', () => {
+        document.querySelectorAll('.access-card').forEach(c => {
+          c.classList.remove('border-2', 'border-[var(--primary)]');
+          c.classList.add('border', 'border-[var(--border)]');
+        });
+        card.classList.remove('border', 'border-[var(--border)]');
+        card.classList.add('border-2', 'border-[var(--primary)]');
+        state.safeMode = card.dataset.access !== 'private';
+        syncModeButtons();
+        updatePublishUI();
+        showToast(state.safeMode ? '🛡️ Shared site — Safe Mode (Preview → Publish) enabled.' : '🔒 Private site — Turbo-ALOHA (Instant Live) enabled.');
+      });
+    });
+
+    function syncModeButtons() {
+      document.getElementById('mode-safe').className = state.safeMode
+        ? 'px-3 py-1.5 rounded-md bg-[var(--card)] font-medium shadow-sm cursor-pointer'
+        : 'px-3 py-1.5 rounded-md text-[var(--muted-foreground)] cursor-pointer';
+      document.getElementById('mode-turbo').className = !state.safeMode
+        ? 'px-3 py-1.5 rounded-md bg-[var(--card)] font-medium shadow-sm cursor-pointer'
+        : 'px-3 py-1.5 rounded-md text-[var(--muted-foreground)] cursor-pointer';
+    }
+    document.getElementById('mode-safe').addEventListener('click', () => { state.safeMode = true; syncModeButtons(); updatePublishUI(); });
+    document.getElementById('mode-turbo').addEventListener('click', () => { state.safeMode = false; syncModeButtons(); updatePublishUI(); });
+
+    document.getElementById('select-cli-build').addEventListener('change', (e) => {
+      document.getElementById('active-cli-label').textContent = 'AI: ' + e.target.value;
+      showToast('Switched active LLM CLI to: ' + e.target.value);
+    });
+    document.getElementById('budget-slider').addEventListener('input', (e) => {
+      const v = Number(e.target.value).toFixed(2);
+      document.getElementById('budget-slider-label').textContent = `$${v} / day`;
+      document.getElementById('budget-mini').textContent = `Today: $0.14 / $${v}`;
+    });
+    document.getElementById('btn-export-profile').addEventListener('click', () => showToast('📋 Encrypted AI Profile copied to clipboard!'));
+    document.getElementById('btn-zip-export').addEventListener('click', () => showToast('📦 Preparing standalone ALOHA ZIP bundle (OpenResty + Lapis + SQLite)…'));
+
+    function renderObStep() {
+      [1, 2, 3].forEach(n => {
+        document.getElementById('ob-step-' + n).classList.toggle('hidden', state.obStep !== n);
+        const ind = document.getElementById('ob-ind-' + n);
+        ind.className = n === state.obStep
+          ? 'px-2.5 py-1 rounded-full bg-[var(--primary)] text-[var(--primary-foreground)] font-medium'
+          : 'px-2.5 py-1 rounded-full bg-[var(--background)] border border-[var(--border)] text-[var(--muted-foreground)]';
+      });
+      document.getElementById('ob-back').classList.toggle('invisible', state.obStep === 1);
+      document.getElementById('ob-next').textContent = state.obStep === 3 ? '🚀 Open Studio' : 'Next →';
+    }
+    document.getElementById('btn-open-onboarding').addEventListener('click', () => {
+      state.obStep = 1;
+      renderObStep();
+      document.getElementById('onboarding-modal').classList.remove('hidden');
+    });
+    document.getElementById('ob-close').addEventListener('click', () => document.getElementById('onboarding-modal').classList.add('hidden'));
+    document.getElementById('ob-back').addEventListener('click', () => { if (state.obStep > 1) { state.obStep--; renderObStep(); } });
+    document.getElementById('ob-next').addEventListener('click', () => {
+      if (state.obStep < 3) { state.obStep++; renderObStep(); }
+      else {
+        document.getElementById('onboarding-modal').classList.add('hidden');
+        showToast('✨ New ALOHA site initialized — start designing!');
+      }
+    });
+    document.querySelectorAll('.ob-cli-opt').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.ob-cli-opt').forEach(b => { b.classList.remove('border-2', 'border-[var(--primary)]'); b.classList.add('border', 'border-[var(--border)]'); });
+        btn.classList.remove('border', 'border-[var(--border)]');
+        btn.classList.add('border-2', 'border-[var(--primary)]');
+        document.getElementById('active-cli-label').textContent = 'AI: ' + btn.dataset.obCli;
+      });
+    });
+    document.querySelectorAll('.ob-tpl').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.ob-tpl').forEach(b => { b.classList.remove('border-[var(--primary)]'); b.classList.add('border-[var(--border)]'); });
+        btn.classList.remove('border-[var(--border)]');
+        btn.classList.add('border-[var(--primary)]');
+        document.getElementById('ob-idea').value = btn.dataset.tpl;
+      });
+    });
+    document.getElementById('ob-import-btn').addEventListener('click', () => showToast('📋 AI Profile imported — Step 1 complete!'));
+
+    renderShifts();
+    renderTimeline();
+    renderExpertCode();
+    updatePublishUI();
+  </script>
+</body>
+</html>
