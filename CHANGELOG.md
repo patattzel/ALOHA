@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.3] - 2026-12-14
+
+- **Zero-500 Preview Auto-Reload Gate:** Before broadcasting `preview_reload` after file edits, Studio now probes `preview.sock` (`GET /`) and only refreshes the preview iframe when the app returns HTTP `< 500`, keeping the last working preview calmly visible while your AI CLI finishes multi-file edits.
+- **Calm Auto-Retrying Preview Fallback:** If you manually reload while a file is mid-edit or broken, Studio replaces OpenResty's raw `500 Internal Server Error` page in Preview mode with a calm ALOHA card displaying the exact recent Lua/OpenResty error lines and auto-refreshing every 2 seconds until the route is valid again.
+
 ## [0.3.2] - 2026-12-14
 
 - **Prevent Premature Auto-Rollback During Active CLI Edits:** Errors from the Studio Preview (`openresty-preview` / preview-authenticated requests) and errors occurring within 90 seconds of active workspace file edits are now recorded passively (`observeOnly`) in the **Heal Log** drawer without triggering destructive auto-rollback, so `agy` and other CLIs can finish multi-file edits uninterrupted. Also prevented concurrent overlapping self-heal attempts and increased preview auto-reload debounce to 900 ms.

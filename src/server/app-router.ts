@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { promisify } from "node:util";
@@ -241,6 +242,7 @@ export interface AppRouterOptions {
   vault: SecretVault;
   selfHeal: SelfHealService;
   getSiteConfig: () => SiteConfig;
+  previewErrorLogPath?: string;
 }
 
 function computePasswordVersion(hash: string): string {
@@ -644,6 +646,77 @@ export class AppRouterServer {
           upstreamRes.on("data", (d: Buffer) => htmlChunks.push(d));
           upstreamRes.once("end", () => {
             const rawHtml = Buffer.concat(htmlChunks).toString("utf8");
+            const isRawOpenResty500 =
+              opts.previewAuthorized &&
+              status >= 500 &&
+              !targetPath.startsWith("/__errortest/") &&
+              (rawHtml.includes("<center>openresty</center>") || rawHtml.includes("500 Internal Server Error"));
+
+            if (isRawOpenResty500) {
+              let errorTail = "";
+              if (this.options.previewErrorLogPath && existsSync(this.options.previewErrorLogPath)) {
+                try {
+                  const logContent = readFileSync(this.options.previewErrorLogPath, "utf8");
+                  const lines = logContent
+                    .split(/\r?\n/)
+                    .filter((l) => l.includes("[error]") || l.includes("lua") || l.includes("stack traceback"))
+                    .slice(-8);
+                  errorTail = lines.join("\n").slice(-1600);
+                } catch {
+                  // ignore log read failure
+                }
+              }
+              const esc = (s: string) =>
+                s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+              const script = buildInjectedRuntimeScript(opts.studioOrigin, opts.previewAuthorized);
+              const calmHtml = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Updating Preview · ALOHA</title>
+  <style>
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#f7f4ee;color:#1f1d1a;font-family:system-ui,-apple-system,sans-serif;}
+    .card{max-width:640px;width:100%;background:#fffdf9;border:1px solid #e6dfd3;border-radius:14px;padding:24px;box-shadow:0 8px 24px rgba(31,29,26,0.06);}
+    .badge{display:inline-flex;align-items:center;gap:8px;padding:4px 10px;border-radius:999px;background:#fef3c7;color:#92400e;font-size:12px;font-weight:600;margin-bottom:12px;}
+    h1{margin:0 0 8px;font-size:18px;letter-spacing:-0.01em;}
+    p{margin:0 0 14px;font-size:13.5px;line-height:1.5;color:#57534e;}
+    pre{margin:0;padding:12px;border-radius:8px;background:#151412;color:#fca5a5;font-size:11.5px;line-height:1.45;overflow:auto;max-height:240px;white-space:pre-wrap;word-break:break-word;}
+    .meta{margin-top:12px;font-size:12px;color:#78716c;display:flex;justify-content:space-between;align-items:center;gap:10px;}
+    button{padding:6px 12px;border-radius:7px;border:1px solid #d6cfc2;background:#fff;color:#1f1d1a;font-size:12px;font-weight:500;cursor:pointer;}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">Preview updating · auto-retrying</div>
+    <h1>Waiting for a valid Lua/template build…</h1>
+    <p>Your AI CLI is currently editing files, or there is a temporary syntax/runtime error on <code>${esc(targetPath.split("?")[0] || "/")}</code>. This preview will refresh automatically the moment the route returns a valid page.</p>
+    ${errorTail ? `<pre>${esc(errorTail)}</pre>` : ""}
+    <div class="meta">
+      <span>Checking automatically every 2s…</span>
+      <button type="button" onclick="location.reload()">Retry now</button>
+    </div>
+  </div>
+  <script>
+    setInterval(function() {
+      fetch(window.location.href, { cache: "no-store", credentials: "same-origin" })
+        .then(function(r) { if (r.status < 500) window.location.reload(); })
+        .catch(function() {});
+    }, 2000);
+  </script>
+  ${script}
+</body>
+</html>`;
+              const calmBuf = Buffer.from(calmHtml, "utf8");
+              res.status(status);
+              res.setHeader("content-type", "text/html; charset=utf-8");
+              res.setHeader("cache-control", "no-store");
+              res.setHeader("content-length", String(calmBuf.length));
+              res.end(calmBuf);
+              done();
+              return;
+            }
+
             const script = buildInjectedRuntimeScript(opts.studioOrigin, opts.previewAuthorized);
             const injected = rawHtml.includes("</body>")
               ? rawHtml.replace("</body>", `${script}</body>`)

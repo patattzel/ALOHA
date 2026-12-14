@@ -424,7 +424,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       studioAuth,
       vault,
       selfHeal,
-      getSiteConfig
+      getSiteConfig,
+      previewErrorLogPath: join(runDir, "nginx-preview", "logs", "error.log")
     });
     const liveStarted = await appRouter.start();
 
@@ -510,7 +511,25 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         if (reloadDebounce) clearTimeout(reloadDebounce);
         reloadDebounce = setTimeout(() => {
           reloadDebounce = null;
-          studioServerRef?.broadcast({ type: "preview_reload" });
+          const probeReq = http.request(
+            {
+              socketPath: previewSocketPath,
+              path: "/",
+              method: "GET",
+              timeout: 1500
+            },
+            (probeRes) => {
+              probeRes.resume();
+              if ((probeRes.statusCode ?? 500) < 500) {
+                studioServerRef?.broadcast({ type: "preview_reload" });
+              }
+            }
+          );
+          probeReq.on("error", () => {
+            // preview still restarting/invalid; keep last good preview visible
+          });
+          probeReq.on("timeout", () => probeReq.destroy());
+          probeReq.end();
         }, 900);
         reloadDebounce.unref?.();
       });
