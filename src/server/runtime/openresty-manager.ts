@@ -475,13 +475,13 @@ export class OpenRestyManager extends EventEmitter {
     this.pollTimer = setInterval(() => {
       for (const cfg of this.configs.values()) {
         const logPath = join(cfg.runtimeDir, "logs", "error.log");
-        this.pollErrorLogFile(logPath);
+        this.pollErrorLogFile(logPath, cfg.id);
       }
     }, 500);
     this.pollTimer.unref?.();
   }
 
-  private pollErrorLogFile(logPath: string): void {
+  private pollErrorLogFile(logPath: string, instanceId: OpenRestyInstanceConfig["id"]): void {
     if (!existsSync(logPath)) return;
     try {
       const st = statSync(logPath);
@@ -503,7 +503,7 @@ export class OpenRestyManager extends EventEmitter {
       for (const line of text.split(/\r?\n/)) {
         const parsed = parseOpenRestyErrorLine(line);
         if (parsed) {
-          this.emit("app_error", parsed);
+          this.emit("app_error", { ...parsed, instanceId });
         }
       }
     } catch {

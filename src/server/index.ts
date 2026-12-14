@@ -376,6 +376,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       }
     });
 
+    let lastRepoEditAt = 0;
+
     const selfHeal = new SelfHealService({
       eventsDb,
       timeMachine,
@@ -385,7 +387,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       onReloadApps: syncOpenResty,
       broadcast: (ev) => {
         studioServerRef?.broadcast(ev);
-      }
+      },
+      isWorkspaceActivelyEdited: () => Date.now() - lastRepoEditAt < 90_000
     });
 
     orchestrator.setPostCommitHook((cp) => {
@@ -394,15 +397,24 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
 
     openresty.on(
       "app_error",
-      (err: { source: "nginx" | "lua"; route: string; statusCode: number; errorClass: string; message: string }) => {
-      void selfHeal.reportError({
-        source: err.source,
-        route: err.route,
-        statusCode: err.statusCode,
-        errorClass: err.errorClass,
-        message: err.message
-      });
-    });
+      (err: {
+        source: "nginx" | "lua";
+        route: string;
+        statusCode: number;
+        errorClass: string;
+        message: string;
+        instanceId?: "openresty-preview" | "openresty-live";
+      }) => {
+        void selfHeal.reportError({
+          source: err.source,
+          route: err.route,
+          statusCode: err.statusCode,
+          errorClass: err.errorClass,
+          message: err.message,
+          observeOnly: err.instanceId === "openresty-preview"
+        });
+      }
+    );
 
     appRouter = new AppRouterServer({
       host,
@@ -494,11 +506,12 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         ) {
           return;
         }
+        lastRepoEditAt = Date.now();
         if (reloadDebounce) clearTimeout(reloadDebounce);
         reloadDebounce = setTimeout(() => {
           reloadDebounce = null;
           studioServerRef?.broadcast({ type: "preview_reload" });
-        }, 450);
+        }, 900);
         reloadDebounce.unref?.();
       });
     } catch {

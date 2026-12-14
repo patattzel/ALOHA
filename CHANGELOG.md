@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.3.2] - 2026-12-14
+
+- **Prevent Premature Auto-Rollback During Active CLI Edits:** Errors from the Studio Preview (`openresty-preview` / preview-authenticated requests) and errors occurring within 90 seconds of active workspace file edits are now recorded passively (`observeOnly`) in the **Heal Log** drawer without triggering destructive auto-rollback, so `agy` and other CLIs can finish multi-file edits uninterrupted. Also prevented concurrent overlapping self-heal attempts and increased preview auto-reload debounce to 900 ms.
+
 ## [0.3.1] - 2026-12-14
 
 - **Compact Terminal Prompt:** Seeded `agent-home/.bashrc` and terminal `PS1` so the Kernbox shell displays a short, clean `aloha:repo$` prompt instead of the full container path.

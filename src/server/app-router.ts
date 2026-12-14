@@ -609,7 +609,8 @@ export class AppRouterServer {
                 route: targetPath.split("?")[0] || "/",
                 statusCode: status,
                 errorClass: `HTTP_${status}`,
-                message: `App route ${targetPath.split("?")[0]} returned status ${status}`
+                message: `App route ${targetPath.split("?")[0]} returned status ${status}`,
+                observeOnly: opts.previewAuthorized
               })
               .catch(() => undefined);
           }

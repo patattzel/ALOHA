@@ -20,6 +20,7 @@ export interface IncomingErrorReport {
   message: string;
   allowErrorTest?: boolean;
   simulateHealFailure?: boolean;
+  observeOnly?: boolean;
 }
 
 export class SelfHealService {
@@ -37,6 +38,7 @@ export class SelfHealService {
       saveSiteConfig: (cfg: SiteConfig) => void;
       onReloadApps: () => Promise<void>;
       broadcast: (event: Record<string, unknown>) => void;
+      isWorkspaceActivelyEdited?: () => boolean;
     }
   ) {}
 
@@ -167,7 +169,8 @@ export class SelfHealService {
     }
 
     const config = this.deps.getSiteConfig();
-    if (!config.agentConfig.autoHealEnabled) {
+    const activelyEditing = input.source !== "drill" && Boolean(this.deps.isWorkspaceActivelyEdited?.());
+    if (input.observeOnly || activelyEditing || !config.agentConfig.autoHealEnabled || this.healingInFlight) {
       const health = await this.broadcastHealth();
       return { event: record, healed: false, circuitTripped: false, rolledBackToSha: null, health };
     }
