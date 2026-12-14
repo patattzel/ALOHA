@@ -174,7 +174,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const baseStudioOrigin = env.CLOUDRON_APP_ORIGIN || `http://127.0.0.1:${requestedStudioPort || 3000}`;
   const baseLiveOrigin = env.LIVE_DOMAIN
     ? `https://${env.LIVE_DOMAIN}`
-    : `http://127.0.0.1:${requestedLivePort || 3001}`;
+    : env.CLOUDRON_APP_ORIGIN || `http://127.0.0.1:${requestedLivePort || 3001}`;
 
   let siteConfig = eventsDb.getSiteConfig();
   if (!siteConfig) {
@@ -185,7 +185,11 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       siteConfig.safeMode = options.safeMode;
     }
     if (env.CLOUDRON_APP_ORIGIN) siteConfig.studioOriginUrl = env.CLOUDRON_APP_ORIGIN;
-    if (env.LIVE_DOMAIN) siteConfig.liveOriginUrl = `https://${env.LIVE_DOMAIN}`;
+    if (env.LIVE_DOMAIN) {
+      siteConfig.liveOriginUrl = `https://${env.LIVE_DOMAIN}`;
+    } else if (env.CLOUDRON_APP_ORIGIN) {
+      siteConfig.liveOriginUrl = env.CLOUDRON_APP_ORIGIN;
+    }
     eventsDb.saveSiteConfig(siteConfig);
   }
 

@@ -22,6 +22,10 @@ if [ ! -f "${DATA_DIR}/agent-home/.gemini/antigravity-cli/settings.json" ]; then
   printf '{\n  "agentMode": "accept-edits"\n}\n' > "${DATA_DIR}/agent-home/.gemini/antigravity-cli/settings.json"
   chmod 0600 "${DATA_DIR}/agent-home/.gemini/antigravity-cli/settings.json"
 fi
+if [ ! -f "${DATA_DIR}/agent-home/.bashrc" ]; then
+  printf '%s\n' "export PS1='\[\e[38;5;43m\]aloha\[\e[0m\]:\[\e[38;5;249m\]\W\[\e[0m\]\$ '" > "${DATA_DIR}/agent-home/.bashrc"
+  chmod 0600 "${DATA_DIR}/agent-home/.bashrc"
+fi
 install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${DATA_DIR}/app" "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
 install -d -m 2750 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${DATA_DIR}/app/published"
 

@@ -30,6 +30,8 @@ Every edit to `.lua`, `.etlua`, or `static/` takes effect immediately (`code_cac
 - `aloha.storage` (`save_upload` under `ALOHA_UPLOADS_DIR`)
 - `aloha.errors` (`install` — `APP_ERROR <json>` logging + `/__errortest/{lua,db}`)
 
-## Verification
-- Run `luajit -bl app.lua /dev/null` and `luajit -bl config.lua /dev/null` after edits.
-- Verify `/health` returns `200` and `/` renders cleanly with zero `APP_ERROR` entries.
+## Mandatory Self-Verification After Every Edit (NEVER skip)
+1. Lua syntax check: `luajit -bl app.lua /dev/null`
+2. Compile check for all `.etlua` views: `for f in $(find views -name '*.etlua'); do luajit -e "assert(require('etlua').compile(assert(io.open('$f'):read('*a'))))" || exit 1; done`
+3. Live OpenResty preview smoke test: `curl -sS --unix-socket /run/aloha/sockets/preview.sock -o /dev/null -w "%{http_code}\n" http://localhost/` — if `500` (or not `200`/`302`), run `tail -n 40 /run/aloha/nginx-preview/logs/error.log`, fix it, and re-test until it passes.
+4. NEVER remove `aloha.errors.install(app)` or overwrite `config.lua` unless explicitly asked.

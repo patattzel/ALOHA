@@ -164,7 +164,8 @@ export class StudioServer {
       res.setHeader("X-Content-Type-Options", "nosniff");
       next();
     });
-    this.app.use(express.json({ limit: "12mb" }));
+    this.app.use("/api", express.json({ limit: "12mb" }));
+    this.app.use("/auth", express.json({ limit: "1mb" }));
     this.setupRoutes();
   }
 
@@ -1725,7 +1726,8 @@ export class StudioServer {
                       cwd: this.options.timeMachine.options.appRepoDir,
                       env: {
                         PATH: `${this.options.toolsDir}/bin:/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin`,
-                        TERM: "xterm-256color"
+                        TERM: "xterm-256color",
+                        PS1: "\\[\\e[38;5;43m\\]aloha\\[\\e[0m\\]:\\[\\e[38;5;249m\\]\\W\\[\\e[0m\\]\\$ "
                       },
                       cols,
                       rows

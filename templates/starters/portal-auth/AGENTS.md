@@ -66,9 +66,15 @@ Every saved `.lua`, `.etlua`, or `static/` file is served immediately (`code_cac
 
 ---
 
-## 4. Verification Checklist Before Finishing
+## 4. Mandatory Self-Verification After Every Edit (NEVER skip)
 
-1. Run `luajit -bl <file> /dev/null` on every edited `.lua` file.
-2. Verify `.etlua` views contain zero `<%-` tags and zero external CDNs.
-3. Verify forms include `_csrf` hidden inputs and `<label for="...">`.
-4. Exercise routes with `lapis simulate` or HTTP requests and confirm `/health` returns `200` and zero new `APP_ERROR` entries appear.
+Before finishing any task, you MUST run these 3 checks in the shell and fix any error before replying:
+
+1. **Lua syntax check** on every edited `.lua` file:
+   `luajit -bl app.lua /dev/null`
+2. **Compile check** on every `.etlua` view (and verify zero `<%-` unescaped tags or external CDNs):
+   `for f in $(find views -name '*.etlua'); do luajit -e "assert(require('etlua').compile(assert(io.open('$f'):read('*a'))))" || exit 1; done`
+3. **Live OpenResty preview smoke test**:
+   `curl -sS --unix-socket /run/aloha/sockets/preview.sock -o /dev/null -w "%{http_code}\n" http://localhost/`
+   - If the status is `500` (or not `200`/`302`), run `tail -n 40 /run/aloha/nginx-preview/logs/error.log`, fix the root cause, and re-run until it returns `200`/`302`.
+4. **Never break core scaffolding:** Do NOT remove `aloha.errors.install(app)` or overwrite `config.lua` unless explicitly asked. Ensure forms include `_csrf` hidden inputs and `<label for="...">`.

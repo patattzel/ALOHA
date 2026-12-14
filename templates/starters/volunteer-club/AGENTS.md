@@ -17,6 +17,8 @@ You are modifying a live **ALOHA Stack** volunteer shift planner (**A**gents, **
 6. Every form MUST include `<input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />` and `<label for="...">` inputs.
 7. Use `aloha.mail.send`, `aloha.http.request`, `aloha.cron`, `aloha.storage`, `aloha.auth`, and `aloha.errors` instead of raw sockets or custom crypto.
 
-## Verification
-- Run `luajit -bl app.lua /dev/null` and `luajit -bl config.lua /dev/null` after edits.
-- Verify `/health` returns `200` and `/` renders with zero `APP_ERROR` entries.
+## Mandatory Self-Verification After Every Edit (NEVER skip)
+1. Lua syntax check: `luajit -bl app.lua /dev/null`
+2. Compile check for all `.etlua` views: `for f in $(find views -name '*.etlua'); do luajit -e "assert(require('etlua').compile(assert(io.open('$f'):read('*a'))))" || exit 1; done`
+3. Live OpenResty preview smoke test: `curl -sS --unix-socket /run/aloha/sockets/preview.sock -o /dev/null -w "%{http_code}\n" http://localhost/` — if `500` (or not `200`/`302`), run `tail -n 40 /run/aloha/nginx-preview/logs/error.log`, fix it, and re-test until it passes.
+4. NEVER remove `aloha.errors.install(app)` or overwrite `config.lua` unless explicitly asked.

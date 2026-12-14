@@ -68,6 +68,7 @@ const ALLOWED_APP_ENV_VARS = new Set([
   "LANG",
   "LC_ALL",
   "TERM",
+  "PS1",
   "NO_COLOR",
   "CI",
   "SSH_CONNECTION",
@@ -189,6 +190,17 @@ export class LauncherDaemon {
             chownSync(`${home}/.gemini`, this.options.agentUid, this.options.agentGid);
             chownSync(agyCfgDir, this.options.agentUid, this.options.agentGid);
             chownSync(agyCfgFile, this.options.agentUid, this.options.agentGid);
+          }
+        }
+        const bashrcFile = `${home}/.bashrc`;
+        if (!existsSync(bashrcFile)) {
+          writeFileSync(
+            bashrcFile,
+            "export PS1='\\[\\e[38;5;43m\\]aloha\\[\\e[0m\\]:\\[\\e[38;5;249m\\]\\W\\[\\e[0m\\]\\$ '\n",
+            { encoding: "utf8", mode: 0o600 }
+          );
+          if (this.options.useSetpriv) {
+            chownSync(bashrcFile, this.options.agentUid, this.options.agentGid);
           }
         }
       } catch {

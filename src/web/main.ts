@@ -2283,6 +2283,36 @@ function renderSideDrawer(): void {
 
 const STARTER_SKILL_TEMPLATES: Array<{ slug: string; title: string; content: string }> = [
   {
+    slug: "aloha-zero-500-guard",
+    title: "Zero-500 Verification Guard",
+    content: `---
+name: aloha-zero-500-guard
+description: Mandatory post-edit Lua syntax, etlua template compile, and live OpenResty HTTP 200 smoke test to prevent 500 errors.
+---
+
+# Zero-500 Verification Guard (NEVER skip)
+
+Before reporting any task as done, ALWAYS run these 3 checks in the shell and fix any failure:
+
+1. **Lua syntax check** on every edited \`.lua\` file:
+   \`\`\`bash
+   luajit -bl app.lua /dev/null
+   \`\`\`
+2. **Template compile check** on all \`.etlua\` views:
+   \`\`\`bash
+   for f in $(find views -name '*.etlua'); do
+     luajit -e "assert(require('etlua').compile(assert(io.open('$f'):read('*a'))))" || exit 1
+   done
+   \`\`\`
+3. **Live OpenResty preview smoke test**:
+   \`\`\`bash
+   curl -sS --unix-socket /run/aloha/sockets/preview.sock -o /dev/null -w "%{http_code}\\n" http://localhost/
+   \`\`\`
+   - If the HTTP status is 500 (or not 200/302), inspect \`tail -n 40 /run/aloha/nginx-preview/logs/error.log\`, fix the root cause, and re-run until it returns 200/302.
+   - NEVER remove \`aloha.errors.install(app)\` or overwrite \`config.lua\` unless explicitly asked.
+`
+  },
+  {
     slug: "aloha-ui-designer",
     title: "ALOHA UI Designer",
     content: `---

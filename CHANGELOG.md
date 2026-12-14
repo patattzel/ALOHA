@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.1] - 2026-12-14
+
+- **Compact Terminal Prompt:** Seeded `agent-home/.bashrc` and terminal `PS1` so the Kernbox shell displays a short, clean `aloha:repo$` prompt instead of the full container path.
+- **Zero-500 Self-Verification Guard:** Upgraded `AGENTS.md` across all starter templates and added a 1-click **Zero-500 Verification Guard** starter skill in the Skills drawer (mandatory `luajit -bl`, `.etlua` compile check, live preview Unix-socket HTTP 200 smoke test, and automatic inspection of OpenResty `error.log`).
+- **Single-URL Routing & Upgrade Fixes:** Scoped `express.json()` strictly to `/api` and `/auth` so raw `POST` bodies reach the live ALOHA app untouched, and automatically migrated `liveOriginUrl` to `CLOUDRON_APP_ORIGIN` on upgrades from `v0.2.x`.
+
 ## [0.3.0] - 2026-12-14
 
 - **WordPress-Style Single-URL Architecture:** One Cloudron URL serves your live ALOHA website at `/` and the Cloudron-OIDC-protected ALOHA Studio Console at `/_studio` — no second `LIVE_DOMAIN` required.
