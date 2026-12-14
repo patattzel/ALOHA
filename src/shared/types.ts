@@ -5,6 +5,7 @@ export type PublishMode = "safe" | "turbo";
 export type ThemePresetId = "clean" | "warm-paper" | "verein" | "dark-studio" | "kompakt";
 
 export type AgentAdapterId =
+  | "antigravity"
   | "opencode"
   | "claude-code"
   | "codex"
@@ -12,6 +13,15 @@ export type AgentAdapterId =
   | "acp"
   | "direct-llm"
   | "custom";
+
+export type TerminalPresetId =
+  | "agy-login"
+  | "agy"
+  | "claude-code"
+  | "codex"
+  | "gemini"
+  | "opencode"
+  | "shell";
 
 export type RestoreMode = "code_only" | "code_and_data";
 
@@ -188,6 +198,9 @@ export interface CliToolStatus {
   path: string | null;
   source: "system" | "studio-tools" | "missing";
   supportsSubscriptionLogin: boolean;
+  authStatus?: "authenticated" | "unauthenticated" | "unknown";
+  version?: string | null;
+  installMethod?: "agy-script" | "npm";
 }
 
 export interface LuaGateIssue {

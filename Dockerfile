@@ -8,7 +8,7 @@ RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
-      curl xz-utils gnupg ca-certificates lsb-release build-essential git procps \
+      curl xz-utils gnupg ca-certificates lsb-release build-essential git procps python3 \
       sqlite3 libsqlite3-dev zstd \
       luajit libluajit-5.1-dev lua5.1 liblua5.1-0-dev luarocks \
       libssl-dev util-linux; \
@@ -63,7 +63,12 @@ RUN set -eux; \
     if ! id -u aloha-app >/dev/null 2>&1; then \
       useradd --uid 2000 --gid 2000 --no-create-home --home-dir /app/data/app --shell /usr/sbin/nologin aloha-app; \
     fi; \
-    usermod -aG aloha-app cloudron || true
+    if ! getent group aloha-agent >/dev/null; then groupadd --gid 2001 aloha-agent; fi; \
+    if ! id -u aloha-agent >/dev/null 2>&1; then \
+      useradd --uid 2001 --gid 2001 --no-create-home --home-dir /app/data/agent-home --shell /bin/bash aloha-agent; \
+    fi; \
+    usermod -aG aloha-app cloudron || true; \
+    usermod -aG aloha-app aloha-agent || true
 
 # Pre-install OpenCode CLI for out-of-the-box BYO-CLI usage (optional/graceful)
 RUN npm install -g opencode-ai && npm cache clean --force || true

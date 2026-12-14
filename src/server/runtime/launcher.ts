@@ -1,6 +1,10 @@
 import net from "node:net";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runAcpSession, type AcpRunResult } from "../agents/acp-adapter.js";
+
+const PTY_BRIDGE_PATH = resolve(fileURLToPath(new URL("../../../scripts/pty-bridge.py", import.meta.url)));
 
 export interface RuntimeServiceSpec {
   id: "openresty-preview" | "openresty-live";
@@ -28,6 +32,27 @@ export interface RuntimeAcpSpec {
   timeoutMs?: number;
 }
 
+export interface RuntimeTerminalSpec {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  cols?: number;
+  rows?: number;
+}
+
+export interface TerminalSessionHandlers {
+  onData: (chunk: string) => void;
+  onExit: (exitCode: number) => void;
+  onError?: (err: Error) => void;
+}
+
+export interface TerminalHandle {
+  write(data: string): void;
+  resize(cols: number, rows: number): void;
+  close(): void;
+}
+
 export interface RuntimeOneShotResult {
   exitCode: number;
   stdout: string;
@@ -47,6 +72,7 @@ export interface RuntimeBackend {
     onOutput?: (chunk: string) => void
   ): Promise<RuntimeOneShotResult>;
   runAcpTask(spec: RuntimeAcpSpec): Promise<AcpRunResult>;
+  openTerminal(spec: RuntimeTerminalSpec, handlers: TerminalSessionHandlers): Promise<TerminalHandle>;
   shutdown(): Promise<void>;
 }
 
@@ -160,6 +186,101 @@ export class SocketLauncherBackend implements RuntimeBackend {
       assistantText: res.assistantText ?? "",
       rawLog: res.rawLog ?? ""
     };
+  }
+
+  async openTerminal(spec: RuntimeTerminalSpec, handlers: TerminalSessionHandlers): Promise<TerminalHandle> {
+    return await new Promise<TerminalHandle>((resolvePromise, rejectPromise) => {
+      const sock = net.createConnection({ path: this.socketPath });
+      let buffer = "";
+      let opened = false;
+      let closed = false;
+
+      const handle: TerminalHandle = {
+        write(data: string) {
+          if (closed || sock.destroyed) return;
+          sock.write(JSON.stringify({ type: "input", b64: Buffer.from(data, "utf8").toString("base64") }) + "\n");
+        },
+        resize(cols: number, rows: number) {
+          if (closed || sock.destroyed) return;
+          sock.write(JSON.stringify({ type: "resize", cols, rows }) + "\n");
+        },
+        close() {
+          if (closed) return;
+          closed = true;
+          if (!sock.destroyed) {
+            try {
+              sock.write(JSON.stringify({ type: "stop" }) + "\n");
+            } catch {
+              // ignore
+            }
+            sock.end();
+          }
+        }
+      };
+
+      sock.on("connect", () => {
+        sock.write(JSON.stringify({ op: "open_terminal", spec }) + "\n");
+      });
+
+      sock.on("data", (chunk) => {
+        buffer += chunk.toString("utf8");
+        while (true) {
+          const nl = buffer.indexOf("\n");
+          if (nl === -1) break;
+          const line = buffer.slice(0, nl);
+          buffer = buffer.slice(nl + 1);
+          if (!line.trim()) continue;
+          try {
+            const msg = JSON.parse(line) as {
+              ok?: boolean;
+              type?: string;
+              b64?: string;
+              exitCode?: number;
+              error?: string;
+            };
+            if (!opened) {
+              if (msg.ok === false) {
+                closed = true;
+                sock.destroy();
+                rejectPromise(new Error(msg.error || "Failed to open terminal"));
+                return;
+              }
+              if (msg.ok === true && msg.type === "ready") {
+                opened = true;
+                resolvePromise(handle);
+                continue;
+              }
+            }
+            if (msg.type === "data" && typeof msg.b64 === "string") {
+              handlers.onData(Buffer.from(msg.b64, "base64").toString("utf8"));
+            } else if (msg.type === "exit") {
+              closed = true;
+              handlers.onExit(typeof msg.exitCode === "number" ? msg.exitCode : 0);
+              sock.end();
+            }
+          } catch {
+            // ignore malformed frame
+          }
+        }
+      });
+
+      sock.on("error", (err) => {
+        if (!opened) {
+          rejectPromise(err);
+        } else if (!closed) {
+          handlers.onError?.(err);
+        }
+      });
+
+      sock.on("close", () => {
+        if (!opened) {
+          rejectPromise(new Error("Launcher closed terminal socket before ready"));
+        } else if (!closed) {
+          closed = true;
+          handlers.onExit(0);
+        }
+      });
+    });
   }
 
   async shutdown(): Promise<void> {
@@ -312,7 +433,88 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
     });
   }
 
+  private readonly terminals = new Set<ChildProcessWithoutNullStreams>();
+
+  async openTerminal(spec: RuntimeTerminalSpec, handlers: TerminalSessionHandlers): Promise<TerminalHandle> {
+    const cols = Math.min(240, Math.max(40, Number(spec.cols) || 100));
+    const rows = Math.min(80, Math.max(12, Number(spec.rows) || 28));
+    const pyArgs = ["-u", PTY_BRIDGE_PATH, String(cols), String(rows), spec.command, ...(spec.args ?? [])];
+    const child = spawn("python3", pyArgs, {
+      cwd: spec.cwd,
+      env: {
+        PATH: spec.env.PATH || process.env.PATH || "/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin",
+        HOME: spec.env.HOME || process.env.HOME || spec.cwd,
+        TMPDIR: "/tmp",
+        TERM: "xterm-256color",
+        SSH_TTY: "/dev/pts/0",
+        ...spec.env
+      },
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+    const terminals = this.terminals;
+    terminals.add(child);
+    let closed = false;
+
+    return await new Promise<TerminalHandle>((resolvePromise, rejectPromise) => {
+      let spawned = false;
+      const handle: TerminalHandle = {
+        write(data: string) {
+          if (closed || child.stdin.destroyed) return;
+          child.stdin.write(data);
+        },
+        resize(c: number, r: number) {
+          if (closed || child.stdin.destroyed) return;
+          const nc = Math.min(240, Math.max(40, Number(c) || 100));
+          const nr = Math.min(80, Math.max(12, Number(r) || 28));
+          child.stdin.write(`\x1b]9999;${nc};${nr}\x07`);
+        },
+        close() {
+          if (closed) return;
+          closed = true;
+          terminals.delete(child);
+          if (child.exitCode === null && !child.killed) {
+            child.kill("SIGTERM");
+          }
+        }
+      };
+
+      child.stdout.on("data", (chunk: Buffer) => {
+        if (!closed) handlers.onData(chunk.toString("utf8"));
+      });
+      child.stderr.on("data", (chunk: Buffer) => {
+        if (!closed) handlers.onData(chunk.toString("utf8"));
+      });
+      child.once("spawn", () => {
+        spawned = true;
+        resolvePromise(handle);
+      });
+      child.on("error", (err) => {
+        this.terminals.delete(child);
+        if (!spawned) {
+          rejectPromise(err);
+        } else if (!closed) {
+          handlers.onError?.(err);
+        }
+      });
+      child.on("close", (code) => {
+        this.terminals.delete(child);
+        if (!closed) {
+          closed = true;
+          handlers.onExit(code ?? 0);
+        }
+      });
+    });
+  }
+
   async shutdown(): Promise<void> {
+    for (const term of this.terminals) {
+      try {
+        term.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    }
+    this.terminals.clear();
     await Promise.all([this.stopService("openresty-preview"), this.stopService("openresty-live")]);
   }
 }

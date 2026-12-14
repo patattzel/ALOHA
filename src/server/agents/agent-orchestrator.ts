@@ -157,7 +157,11 @@ export class AgentOrchestrator {
     });
 
     const budgetBefore = this.deps.eventsDb.getBudgetSummary(config.dailyBudgetUsd);
-    if (agentConfig.provider !== "ollama" && budgetBefore.todayUsd >= config.dailyBudgetUsd) {
+    if (
+      agentConfig.provider !== "ollama" &&
+      agentConfig.adapter !== "antigravity" &&
+      budgetBefore.todayUsd >= config.dailyBudgetUsd
+    ) {
       const msg = `Daily AI budget cap (\$${config.dailyBudgetUsd.toFixed(2)}) reached.`;
       this.deps.eventsDb.finishAgentRun(run.id, "blocked", 0);
       this.emitCard(run.id, "error", "Daily AI budget cap reached", msg);
@@ -219,15 +223,43 @@ export class AgentOrchestrator {
         recordedCostUsd = res.costUsd;
         this.deps.eventsDb.appendAgentRunLog(run.id, res.rawLog);
         this.deps.broadcast({ type: "cli", runId: run.id, line: res.summary, stream: "stdout" });
+      } else if (agentConfig.adapter === "antigravity") {
+        const agyBin = resolveCliBinary("antigravity", this.deps.toolsDir).path;
+        if (!agyBin) {
+          throw new Error(
+            "Antigravity CLI (agy) is not installed yet. Open AI & Share to install agy and sign in with your Antigravity account."
+          );
+        }
+        const res = await this.deps.runtimeBackend.runAcpTask({
+          command: agyBin,
+          args: ["acp"],
+          cwd: repoDir,
+          prompt: fullPrompt,
+          env: {
+            PATH: `${this.deps.toolsDir}/bin:/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin`,
+            NO_COLOR: "1"
+          }
+        });
+        this.deps.eventsDb.appendAgentRunLog(run.id, res.rawLog);
+        if (res.assistantText.trim()) {
+          this.deps.broadcast({ type: "cli", runId: run.id, line: res.assistantText.trim(), stream: "stdout" });
+        }
+        if (res.exitCode !== 0) {
+          throw new Error(
+            `Antigravity CLI (agy acp) exited with code ${res.exitCode}. Make sure you signed in under AI & Share → Sign in with Antigravity.`
+          );
+        }
+        if (res.assistantText.trim()) summaryText = res.assistantText.trim();
       } else if (agentConfig.adapter === "acp") {
         if (agentConfig.customCommand && config.safeMode) {
           throw new Error("Custom ACP commands require Safe Mode to be turned off in Settings.");
         }
-        const cliRes = resolveCliBinary("gemini", this.deps.toolsDir).path
-          ? resolveCliBinary("gemini", this.deps.toolsDir).path!
-          : resolveCliBinary("opencode", this.deps.toolsDir).path;
+        const cliRes =
+          resolveCliBinary("antigravity", this.deps.toolsDir).path ||
+          resolveCliBinary("gemini", this.deps.toolsDir).path ||
+          resolveCliBinary("opencode", this.deps.toolsDir).path;
         if (!cliRes && !agentConfig.customCommand) {
-          throw new Error("No ACP-compatible agent binary installed. Install one or switch to Direct LLM.");
+          throw new Error("No ACP-compatible agent binary installed. Install agy or switch to Direct LLM.");
         }
         const parts = agentConfig.customCommand
           ? agentConfig.customCommand.trim().split(/\s+/)

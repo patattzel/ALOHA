@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
@@ -13,16 +14,23 @@ import type {
   AgentConfig,
   SiteConfig,
   StudioBootstrapPayload,
+  TerminalPresetId,
   ThemeTokens
 } from "../shared/types.js";
 import type { AgentOrchestrator } from "./agents/agent-orchestrator.js";
-import { installCliTool, listCliToolStatuses } from "./agents/cli-adapters.js";
+import {
+  checkAgyAuthStatus,
+  installCliTool,
+  listCliToolStatuses,
+  logoutAgy,
+  resolveCliBinary
+} from "./agents/cli-adapters.js";
 import type { BridgeServer } from "./bridges/bridge-server.js";
 import type { MailService } from "./bridges/mail-service.js";
 import { hashScryptPassword, type DataInspector } from "./data-inspector.js";
 import type { EventsDb } from "./db/events-db.js";
 import type { SelfHealService } from "./loops/self-heal.js";
-import type { RuntimeBackend } from "./runtime/launcher.js";
+import type { RuntimeBackend, TerminalHandle } from "./runtime/launcher.js";
 import type { OpenRestyManager } from "./runtime/openresty-manager.js";
 import type { LlmProxyServer } from "./security/llm-proxy.js";
 import { validateSingleFileContent } from "./security/lua-gate.js";
@@ -68,11 +76,37 @@ export interface StudioServerOptions {
   getOpenRestySocketsHealth: () => Promise<{ preview: boolean; live: boolean }>;
 }
 
+function stripAnsi(raw: string): string {
+  return raw.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+}
+
+function extractOAuthUrl(raw: string): string | null {
+  const clean = stripAnsi(raw).replace(/\r/g, "");
+  const matches = clean.match(/https:\/\/[^\s"'<>)\]]+/g) ?? [];
+  if (matches.length === 0) return null;
+  const preferred = matches.find(
+    (u) => u.includes("accounts.google.com") || u.includes("antigravity.google") || u.includes("oauth")
+  );
+  const candidate = preferred ?? matches[0];
+  return candidate ? candidate.replace(/[.,;:]+$/, "") : null;
+}
+
+interface AgyLoginSession {
+  handle: TerminalHandle;
+  output: string;
+  url: string | null;
+  done: boolean;
+  exitCode: number | null;
+  createdAt: number;
+}
+
 export class StudioServer {
   private readonly app = express();
   private server: http.Server | null = null;
   private wss: WebSocketServer | null = null;
   private readonly wsClients = new Set<WebSocket>();
+  private readonly wsTerminals = new Map<WebSocket, TerminalHandle>();
+  private readonly agyLoginSessions = new Map<string, AgyLoginSession>();
   private boundPort = 0;
 
   constructor(private readonly options: StudioServerOptions) {
@@ -1032,13 +1066,189 @@ export class StudioServer {
     this.app.post("/api/cli/install", async (req, res) => {
       try {
         const toolId = String(req.body?.toolId ?? req.body?.id ?? "");
-        if (toolId !== "opencode" && toolId !== "claude-code" && toolId !== "codex" && toolId !== "gemini") {
+        if (
+          toolId !== "antigravity" &&
+          toolId !== "opencode" &&
+          toolId !== "claude-code" &&
+          toolId !== "codex" &&
+          toolId !== "gemini"
+        ) {
           res.status(400).json({ error: `Unsupported CLI installer target: ${toolId}` });
           return;
         }
         const tool = await installCliTool(toolId, this.options.toolsDir);
         const cliTools = listCliToolStatuses(this.options.toolsDir);
         res.json({ ok: true, tool, cliTools, message: `Installed ${tool.name} into studio tools.` });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/cli/agy/status", async (_req, res) => {
+      try {
+        const status = await checkAgyAuthStatus(
+          this.options.toolsDir,
+          this.options.timeMachine.options.appRepoDir,
+          this.options.runtimeBackend
+        );
+        res.json(status);
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/cli/agy/login/start", async (_req, res) => {
+      try {
+        const resolved = resolveCliBinary("antigravity", this.options.toolsDir);
+        if (!resolved.path) {
+          res.status(400).json({ error: "Antigravity CLI (agy) is not installed yet. Click Install agy first." });
+          return;
+        }
+        // Clean up any stale login sessions
+        for (const [sid, existing] of this.agyLoginSessions) {
+          if (existing.done || Date.now() - existing.createdAt > 10 * 60_000) {
+            existing.handle.close();
+            this.agyLoginSessions.delete(sid);
+          }
+        }
+        const sessionId = crypto.randomBytes(12).toString("hex");
+        const session: AgyLoginSession = {
+          handle: { write() {}, resize() {}, close() {} },
+          output: "",
+          url: null,
+          done: false,
+          exitCode: null,
+          createdAt: Date.now()
+        };
+        const handle = await this.options.runtimeBackend.openTerminal(
+          {
+            command: resolved.path,
+            args: ["login", "--no-browser"],
+            cwd: this.options.timeMachine.options.appRepoDir,
+            env: {
+              PATH: `${this.options.toolsDir}/bin:/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin`,
+              NO_COLOR: "1"
+            },
+            cols: 120,
+            rows: 30
+          },
+          {
+            onData: (chunk) => {
+              if (session.output.length < 32_000) {
+                session.output += chunk;
+              }
+              if (!session.url) {
+                const found = extractOAuthUrl(session.output);
+                if (found) session.url = found;
+              }
+            },
+            onExit: (code) => {
+              session.done = true;
+              session.exitCode = code;
+            },
+            onError: (err) => {
+              session.output += `\n[error] ${err.message}\n`;
+              session.done = true;
+              session.exitCode = 1;
+            }
+          }
+        );
+        session.handle = handle;
+        this.agyLoginSessions.set(sessionId, session);
+
+        // Wait briefly (up to 3.5s) for agy login --no-browser to print the authorization URL
+        const deadline = Date.now() + 3500;
+        while (Date.now() < deadline && !session.url && !session.done) {
+          await new Promise((r) => setTimeout(r, 120));
+        }
+
+        res.json({
+          ok: true,
+          sessionId,
+          url: session.url,
+          output: stripAnsi(session.output),
+          done: session.done,
+          exitCode: session.exitCode
+        });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/cli/agy/login/poll", async (req, res) => {
+      const sessionId = typeof req.query.sessionId === "string" ? req.query.sessionId : "";
+      const session = this.agyLoginSessions.get(sessionId);
+      if (!session) {
+        res.status(404).json({ error: "Login session not found or expired." });
+        return;
+      }
+      let authenticated = false;
+      if (session.done && session.exitCode === 0) {
+        const status = await checkAgyAuthStatus(
+          this.options.toolsDir,
+          this.options.timeMachine.options.appRepoDir,
+          this.options.runtimeBackend
+        ).catch(() => ({ authenticated: false }));
+        authenticated = status.authenticated;
+      }
+      res.json({
+        ok: true,
+        sessionId,
+        url: session.url,
+        output: stripAnsi(session.output),
+        done: session.done,
+        exitCode: session.exitCode,
+        authenticated
+      });
+    });
+
+    this.app.post("/api/cli/agy/login/code", async (req, res) => {
+      try {
+        const sessionId = typeof req.body?.sessionId === "string" ? req.body.sessionId : "";
+        const code = typeof req.body?.code === "string" ? req.body.code.trim() : "";
+        if (!sessionId || !code) {
+          res.status(400).json({ error: "sessionId and authorization code are required." });
+          return;
+        }
+        const session = this.agyLoginSessions.get(sessionId);
+        if (!session) {
+          res.status(404).json({ error: "Login session not found or expired. Please start sign-in again." });
+          return;
+        }
+        session.handle.write(code + "\r");
+        const deadline = Date.now() + 8000;
+        while (Date.now() < deadline && !session.done) {
+          await new Promise((r) => setTimeout(r, 150));
+        }
+        const status = await checkAgyAuthStatus(
+          this.options.toolsDir,
+          this.options.timeMachine.options.appRepoDir,
+          this.options.runtimeBackend
+        );
+        if (session.done) {
+          this.agyLoginSessions.delete(sessionId);
+        }
+        res.json({
+          ok: status.authenticated,
+          authenticated: status.authenticated,
+          done: session.done,
+          exitCode: session.exitCode,
+          output: stripAnsi(session.output),
+          detail: status.detail
+        });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/cli/agy/logout", async (_req, res) => {
+      try {
+        const result = await logoutAgy(
+          this.options.toolsDir,
+          this.options.timeMachine.options.appRepoDir,
+          this.options.runtimeBackend
+        );
+        res.json({ ok: result.ok, output: result.output });
       } catch (err) {
         res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
       }
@@ -1201,8 +1411,103 @@ export class StudioServer {
           }
           this.wss.handleUpgrade(req, socket, head, (ws) => {
             this.wsClients.add(ws);
-            ws.on("close", () => this.wsClients.delete(ws));
-            ws.on("error", () => this.wsClients.delete(ws));
+            const closeWsTerminal = () => {
+              const existing = this.wsTerminals.get(ws);
+              if (existing) {
+                this.wsTerminals.delete(ws);
+                existing.close();
+              }
+            };
+            ws.on("message", (raw) => {
+              let msg: Record<string, unknown>;
+              try {
+                msg = JSON.parse(raw.toString("utf8")) as Record<string, unknown>;
+              } catch {
+                return;
+              }
+              const sendWs = (payload: Record<string, unknown>) => {
+                if (ws.readyState === WebSocket.OPEN) {
+                  ws.send(JSON.stringify(payload));
+                }
+              };
+              if (msg.type === "terminal:start") {
+                closeWsTerminal();
+                const preset = String(msg.preset ?? "agy-login") as TerminalPresetId;
+                const cols = Math.min(240, Math.max(40, Number(msg.cols) || 100));
+                const rows = Math.min(80, Math.max(12, Number(msg.rows) || 26));
+                const resolved = this.resolveTerminalPreset(preset);
+                if (!resolved.ok) {
+                  sendWs({ type: "terminal:error", error: resolved.error });
+                  return;
+                }
+                let seenBuffer = "";
+                let lastUrl: string | null = null;
+                void this.options.runtimeBackend
+                  .openTerminal(
+                    {
+                      command: resolved.command,
+                      args: resolved.args,
+                      cwd: this.options.timeMachine.options.appRepoDir,
+                      env: {
+                        PATH: `${this.options.toolsDir}/bin:/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin`,
+                        TERM: "xterm-256color"
+                      },
+                      cols,
+                      rows
+                    },
+                    {
+                      onData: (chunk) => {
+                        sendWs({ type: "terminal:data", data: chunk });
+                        seenBuffer = (seenBuffer + chunk).slice(-8192);
+                        const foundUrl = extractOAuthUrl(seenBuffer);
+                        if (foundUrl && foundUrl !== lastUrl) {
+                          lastUrl = foundUrl;
+                          sendWs({ type: "terminal:url", url: foundUrl });
+                        }
+                      },
+                      onExit: (exitCode) => {
+                        this.wsTerminals.delete(ws);
+                        sendWs({ type: "terminal:exit", exitCode });
+                      },
+                      onError: (err) => {
+                        this.wsTerminals.delete(ws);
+                        sendWs({ type: "terminal:error", error: err.message });
+                      }
+                    }
+                  )
+                  .then((handle) => {
+                    if (ws.readyState !== WebSocket.OPEN) {
+                      handle.close();
+                      return;
+                    }
+                    this.wsTerminals.set(ws, handle);
+                    sendWs({ type: "terminal:started", preset, label: resolved.label });
+                  })
+                  .catch((err) => {
+                    sendWs({
+                      type: "terminal:error",
+                      error: err instanceof Error ? err.message : String(err)
+                    });
+                  });
+              } else if (msg.type === "terminal:input" && typeof msg.data === "string") {
+                this.wsTerminals.get(ws)?.write(msg.data);
+              } else if (msg.type === "terminal:resize") {
+                const cols = Math.min(240, Math.max(40, Number(msg.cols) || 100));
+                const rows = Math.min(80, Math.max(12, Number(msg.rows) || 26));
+                this.wsTerminals.get(ws)?.resize(cols, rows);
+              } else if (msg.type === "terminal:stop") {
+                closeWsTerminal();
+                sendWs({ type: "terminal:exit", exitCode: 0 });
+              }
+            });
+            ws.on("close", () => {
+              closeWsTerminal();
+              this.wsClients.delete(ws);
+            });
+            ws.on("error", () => {
+              closeWsTerminal();
+              this.wsClients.delete(ws);
+            });
           });
         })
         .catch(() => socket.destroy());
@@ -1217,7 +1522,46 @@ export class StudioServer {
     return { port: this.boundPort };
   }
 
+  private resolveTerminalPreset(
+    preset: TerminalPresetId
+  ): { ok: true; command: string; args: string[]; label: string } | { ok: false; error: string } {
+    if (preset === "shell") {
+      return { ok: true, command: "/bin/bash", args: ["-i"], label: "Agent Sandbox Shell (aloha-agent)" };
+    }
+    if (preset === "agy-login" || preset === "agy") {
+      const bin = resolveCliBinary("antigravity", this.options.toolsDir).path;
+      if (!bin) {
+        return {
+          ok: false,
+          error: "Antigravity CLI (agy) is not installed yet. Click Install agy first."
+        };
+      }
+      return preset === "agy-login"
+        ? { ok: true, command: bin, args: ["login", "--no-browser"], label: "agy login --no-browser" }
+        : { ok: true, command: bin, args: [], label: "Google Antigravity CLI (agy)" };
+    }
+    if (preset === "claude-code" || preset === "codex" || preset === "gemini" || preset === "opencode") {
+      const bin = resolveCliBinary(preset, this.options.toolsDir).path;
+      if (!bin) {
+        return {
+          ok: false,
+          error: `${preset} CLI is not installed yet. Install it in AI & Share first.`
+        };
+      }
+      return { ok: true, command: bin, args: [], label: `${preset} CLI` };
+    }
+    return { ok: false, error: `Unknown terminal preset: ${preset}` };
+  }
+
   async stop(): Promise<void> {
+    for (const handle of this.wsTerminals.values()) {
+      handle.close();
+    }
+    this.wsTerminals.clear();
+    for (const session of this.agyLoginSessions.values()) {
+      session.handle.close();
+    }
+    this.agyLoginSessions.clear();
     for (const client of this.wsClients) {
       client.close();
     }

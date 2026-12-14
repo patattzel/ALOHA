@@ -5,12 +5,22 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { runAcpSession } from "./agents/acp-adapter.js";
-import type { RuntimeAcpSpec, RuntimeOneShotSpec, RuntimeServiceSpec } from "./runtime/launcher.js";
+import type {
+  RuntimeAcpSpec,
+  RuntimeOneShotSpec,
+  RuntimeServiceSpec,
+  RuntimeTerminalSpec
+} from "./runtime/launcher.js";
+
+const PTY_BRIDGE_PATH = resolve(fileURLToPath(new URL("../../scripts/pty-bridge.py", import.meta.url)));
 
 export interface LauncherDaemonOptions {
   socketPath: string;
   appUid: number;
   appGid: number;
+  agentUid: number;
+  agentGid: number;
+  agentHome: string;
   cloudronGid: number;
   useSetpriv: boolean;
   allowedAppRoot: string;
@@ -21,6 +31,8 @@ const SAFE_EXACT_COMMANDS = new Set([
   "openresty",
   "/usr/local/openresty/bin/openresty",
   "/usr/bin/openresty",
+  "agy",
+  "/usr/local/bin/agy",
   "opencode",
   "/usr/local/bin/opencode",
   "/usr/local/node-24/bin/opencode",
@@ -30,6 +42,8 @@ const SAFE_EXACT_COMMANDS = new Set([
   "lapis",
   "/usr/local/bin/lapis"
 ]);
+
+const TERMINAL_EXTRA_COMMANDS = new Set(["/bin/bash", "bash"]);
 
 const ALLOWED_APP_ENV_VARS = new Set([
   "ALOHA_DB_PATH",
@@ -55,12 +69,15 @@ const ALLOWED_APP_ENV_VARS = new Set([
   "LC_ALL",
   "TERM",
   "NO_COLOR",
-  "CI"
+  "CI",
+  "SSH_CONNECTION",
+  "SSH_TTY"
 ]);
 
-function isAllowedCommand(cmd: string, toolsRoot: string): boolean {
+function isAllowedCommand(cmd: string, toolsRoot: string, allowTerminalShell = false): boolean {
   if (!cmd || cmd.includes("\0") || cmd.includes("..")) return false;
   if (SAFE_EXACT_COMMANDS.has(cmd)) return true;
+  if (allowTerminalShell && TERMINAL_EXTRA_COMMANDS.has(cmd)) return true;
   const toolsBinPrefix = `${resolve(toolsRoot)}/bin/`;
   if (cmd.startsWith(toolsBinPrefix)) {
     const rest = cmd.slice(toolsBinPrefix.length);
@@ -96,6 +113,7 @@ function lookupId(cmd: "id" | "getent", args: string[], fallback: number): numbe
 export class LauncherDaemon {
   private server: net.Server | null = null;
   private readonly services = new Map<string, ChildProcessWithoutNullStreams>();
+  private readonly terminals = new Set<ChildProcessWithoutNullStreams>();
 
   constructor(readonly options: LauncherDaemonOptions) {}
 
@@ -105,12 +123,35 @@ export class LauncherDaemon {
         `Refusing to execute app sandbox with invalid UID/GID (${this.options.appUid}:${this.options.appGid})`
       );
     }
+    if (this.options.useSetpriv && (this.options.agentUid <= 0 || this.options.agentGid <= 0)) {
+      throw new Error(
+        `Refusing to execute agent sandbox with invalid UID/GID (${this.options.agentUid}:${this.options.agentGid})`
+      );
+    }
   }
 
-  private buildSpawnCommand(command: string, args: string[]): { bin: string; fullArgs: string[] } {
+  private buildSpawnCommand(
+    command: string,
+    args: string[],
+    role: "app" | "agent" = "app"
+  ): { bin: string; fullArgs: string[] } {
     this.assertValidSandboxIds();
     if (!this.options.useSetpriv) {
       return { bin: command, fullArgs: args };
+    }
+    if (role === "agent") {
+      return {
+        bin: "setpriv",
+        fullArgs: [
+          `--reuid=${this.options.agentUid}`,
+          `--regid=${this.options.agentGid}`,
+          `--groups=${this.options.appGid}`,
+          "--no-new-privs",
+          "--",
+          command,
+          ...args
+        ]
+      };
     }
     return {
       bin: "setpriv",
@@ -126,14 +167,23 @@ export class LauncherDaemon {
     };
   }
 
-  private sanitizeAppEnv(env: Record<string, string>): NodeJS.ProcessEnv {
+  private sanitizeAppEnv(env: Record<string, string>, role: "app" | "agent" = "app"): NodeJS.ProcessEnv {
     const allowed: Record<string, string> = {};
     for (const [k, v] of Object.entries(env)) {
       if (typeof v === "string" && ALLOWED_APP_ENV_VARS.has(k)) {
         allowed[k] = v;
       }
     }
-    allowed.HOME = this.options.allowedAppRoot;
+    if (role === "agent") {
+      const home = resolve(this.options.agentHome);
+      allowed.HOME = home;
+      allowed.XDG_CONFIG_HOME = `${home}/.config`;
+      allowed.XDG_DATA_HOME = `${home}/.local/share`;
+      allowed.XDG_CACHE_HOME = "/tmp/aloha-agent-cache";
+      allowed.TERM = allowed.TERM || "xterm-256color";
+    } else {
+      allowed.HOME = this.options.allowedAppRoot;
+    }
     allowed.TMPDIR = "/tmp";
     allowed.PATH = `${resolve(this.options.toolsRoot)}/bin:/usr/local/node-24/bin:/usr/local/openresty/bin:/usr/local/bin:/usr/bin:/bin`;
     return allowed;
@@ -226,12 +276,12 @@ export class LauncherDaemon {
     if (!isAllowedCwd(spec.cwd, this.options.allowedAppRoot)) {
       throw new Error(`Task cwd outside allowedAppRoot: ${spec.cwd}`);
     }
-    const { bin, fullArgs } = this.buildSpawnCommand(spec.command, spec.args);
+    const { bin, fullArgs } = this.buildSpawnCommand(spec.command, spec.args, "agent");
     return new Promise((resolvePromise) => {
       const timeoutMs = Math.min(300_000, Math.max(1000, spec.timeoutMs ?? 120_000));
       const child = spawn(bin, fullArgs, {
         cwd: spec.cwd,
-        env: this.sanitizeAppEnv(spec.env),
+        env: this.sanitizeAppEnv(spec.env, "agent"),
         stdio: ["pipe", "pipe", "pipe"]
       });
       let stdout = "";
@@ -262,6 +312,109 @@ export class LauncherDaemon {
         child.stdin.write(spec.stdin);
       }
       child.stdin.end();
+    });
+  }
+
+  private attachTerminalSession(socket: net.Socket, spec: RuntimeTerminalSpec): void {
+    if (!isAllowedCommand(spec.command, this.options.toolsRoot, true)) {
+      socket.end(JSON.stringify({ ok: false, error: `Terminal command not permitted: ${spec.command}` }) + "\n");
+      return;
+    }
+    if (!isAllowedCwd(spec.cwd, this.options.allowedAppRoot)) {
+      socket.end(JSON.stringify({ ok: false, error: `Terminal cwd outside allowedAppRoot: ${spec.cwd}` }) + "\n");
+      return;
+    }
+    const cols = Math.min(240, Math.max(40, Number(spec.cols) || 100));
+    const rows = Math.min(80, Math.max(12, Number(spec.rows) || 28));
+    const pyArgs = ["-u", PTY_BRIDGE_PATH, String(cols), String(rows), spec.command, ...(spec.args ?? [])];
+    const { bin, fullArgs } = this.buildSpawnCommand("python3", pyArgs, "agent");
+
+    const child = spawn(bin, fullArgs, {
+      cwd: spec.cwd,
+      env: this.sanitizeAppEnv(
+        {
+          TERM: "xterm-256color",
+          SSH_TTY: "/dev/pts/0",
+          ...spec.env
+        },
+        "agent"
+      ),
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+    this.terminals.add(child);
+    let ended = false;
+
+    const sendFrame = (payload: Record<string, unknown>) => {
+      if (ended || socket.destroyed) return;
+      try {
+        socket.write(JSON.stringify(payload) + "\n");
+      } catch {
+        // ignore write errors on closing socket
+      }
+    };
+
+    child.once("spawn", () => {
+      sendFrame({ ok: true, type: "ready" });
+    });
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      sendFrame({ type: "data", b64: chunk.toString("base64") });
+    });
+    child.stderr.on("data", (chunk: Buffer) => {
+      sendFrame({ type: "data", b64: chunk.toString("base64") });
+    });
+
+    child.on("error", (err) => {
+      this.terminals.delete(child);
+      if (!ended) {
+        ended = true;
+        if (!socket.destroyed) {
+          socket.end(JSON.stringify({ ok: false, error: err.message }) + "\n");
+        }
+      }
+    });
+
+    child.on("close", (code) => {
+      this.terminals.delete(child);
+      if (!ended) {
+        ended = true;
+        if (!socket.destroyed) {
+          socket.end(JSON.stringify({ type: "exit", exitCode: code ?? 0 }) + "\n");
+        }
+      }
+    });
+
+    let rx = "";
+    socket.on("data", (chunk) => {
+      rx += chunk.toString("utf8");
+      while (true) {
+        const nl = rx.indexOf("\n");
+        if (nl === -1) break;
+        const line = rx.slice(0, nl);
+        rx = rx.slice(nl + 1);
+        if (!line.trim()) continue;
+        try {
+          const msg = JSON.parse(line) as { type?: string; b64?: string; cols?: number; rows?: number };
+          if (msg.type === "input" && typeof msg.b64 === "string" && !child.stdin.destroyed) {
+            child.stdin.write(Buffer.from(msg.b64, "base64"));
+          } else if (msg.type === "resize" && !child.stdin.destroyed) {
+            const c = Math.min(240, Math.max(40, Number(msg.cols) || 100));
+            const r = Math.min(80, Math.max(12, Number(msg.rows) || 28));
+            child.stdin.write(`\x1b]9999;${c};${r}\x07`);
+          } else if (msg.type === "stop") {
+            child.kill("SIGTERM");
+          }
+        } catch {
+          // ignore malformed input frame
+        }
+      }
+    });
+
+    socket.on("close", () => {
+      ended = true;
+      if (child.exitCode === null && !child.killed) {
+        child.kill("SIGTERM");
+      }
     });
   }
 
@@ -308,9 +461,9 @@ export class LauncherDaemon {
       if (!isAllowedCwd(spec.cwd, this.options.allowedAppRoot)) {
         throw new Error(`ACP cwd outside allowedAppRoot: ${spec.cwd}`);
       }
-      const { bin, fullArgs } = this.buildSpawnCommand(spec.command, spec.args);
+      const { bin, fullArgs } = this.buildSpawnCommand(spec.command, spec.args, "agent");
       const sanitizedEnv: Record<string, string> = {};
-      for (const [k, v] of Object.entries(this.sanitizeAppEnv(spec.env))) {
+      for (const [k, v] of Object.entries(this.sanitizeAppEnv(spec.env, "agent"))) {
         if (typeof v === "string") sanitizedEnv[k] = v;
       }
       const res = await runAcpSession({
@@ -333,7 +486,9 @@ export class LauncherDaemon {
 
     const server = net.createServer((socket) => {
       let buffer = "";
-      socket.on("data", (chunk) => {
+      let streamingMode = false;
+      const onInitialData = (chunk: Buffer) => {
+        if (streamingMode) return;
         buffer += chunk.toString("utf8");
         if (buffer.length > 2_000_000) {
           socket.end(JSON.stringify({ ok: false, error: "Payload too large" }) + "\n");
@@ -350,6 +505,12 @@ export class LauncherDaemon {
           socket.end(JSON.stringify({ ok: false, error: "Invalid JSON" }) + "\n");
           return;
         }
+        if (parsed.op === "open_terminal") {
+          streamingMode = true;
+          socket.off("data", onInitialData);
+          this.attachTerminalSession(socket, parsed.spec as RuntimeTerminalSpec);
+          return;
+        }
         void this.handleMessage(parsed)
           .then((res) => socket.end(JSON.stringify(res) + "\n"))
           .catch((err) => {
@@ -357,7 +518,8 @@ export class LauncherDaemon {
               JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }) + "\n"
             );
           });
-      });
+      };
+      socket.on("data", onInitialData);
     });
 
     await new Promise<void>((resolvePromise, rejectPromise) => {
@@ -379,6 +541,14 @@ export class LauncherDaemon {
       await new Promise<void>((resolvePromise) => this.server?.close(() => resolvePromise()));
       this.server = null;
     }
+    for (const term of this.terminals) {
+      try {
+        term.kill("SIGTERM");
+      } catch {
+        // ignore
+      }
+    }
+    this.terminals.clear();
     await Promise.all([...this.services.keys()].map((id) => this.stopService(id)));
     rmSync(this.options.socketPath, { force: true });
   }
@@ -388,10 +558,15 @@ export function createDefaultLauncherOptions(env: NodeJS.ProcessEnv = process.en
   const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
   const runDir = env.ALOHA_RUN_DIR || "/run/aloha";
   const dataDir = env.ALOHA_DATA_DIR || "/app/data";
+  const appUid = Number.parseInt(env.ALOHA_APP_UID || "", 10) || lookupId("id", ["-u", "aloha-app"], 2000);
+  const appGid = Number.parseInt(env.ALOHA_APP_GID || "", 10) || lookupId("id", ["-g", "aloha-app"], 2000);
   return {
     socketPath: env.ALOHA_LAUNCHER_SOCKET || `${runDir}/launcher.sock`,
-    appUid: Number.parseInt(env.ALOHA_APP_UID || "", 10) || lookupId("id", ["-u", "aloha-app"], 2000),
-    appGid: Number.parseInt(env.ALOHA_APP_GID || "", 10) || lookupId("id", ["-g", "aloha-app"], 2000),
+    appUid,
+    appGid,
+    agentUid: Number.parseInt(env.ALOHA_AGENT_UID || "", 10) || lookupId("id", ["-u", "aloha-agent"], appUid),
+    agentGid: Number.parseInt(env.ALOHA_AGENT_GID || "", 10) || lookupId("id", ["-g", "aloha-agent"], appGid),
+    agentHome: env.ALOHA_AGENT_HOME || `${dataDir}/agent-home`,
     cloudronGid: Number.parseInt(env.ALOHA_CLOUDRON_GID || "", 10) || lookupId("id", ["-g", "cloudron"], 1000),
     useSetpriv: isRoot && env.ALOHA_DISABLE_SETPRIV !== "1",
     allowedAppRoot: `${dataDir}/app`,
@@ -403,7 +578,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
   const opts = createDefaultLauncherOptions();
   const daemon = new LauncherDaemon(opts);
   await daemon.listen();
-  console.log(`[aloha-launcher] Listening on ${opts.socketPath} (setpriv=${opts.useSetpriv}, appUid=${opts.appUid})`);
+  console.log(
+    `[aloha-launcher] Listening on ${opts.socketPath} (setpriv=${opts.useSetpriv}, appUid=${opts.appUid}, agentUid=${opts.agentUid})`
+  );
 
   const shutdown = async () => {
     await daemon.close();

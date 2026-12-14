@@ -1,43 +1,47 @@
-/* ALOHA Studio — Handcrafted Control Plane Stylesheet */
+/* ALOHA Studio — Calm, Human-Scale Control Plane (inspired by André Staltz's ALOHA philosophy) */
 
 :root {
   color-scheme: light;
-  --bg: #f6f7f9;
-  --surface: #ffffff;
-  --surface-subtle: #eff2f5;
-  --surface-hover: #f8fafc;
-  --ink: #0f172a;
-  --ink-secondary: #334155;
-  --ink-muted: #64748b;
-  --ink-faint: #94a3b8;
-  --border: #e2e8f0;
-  --border-strong: #cbd5e1;
+  --bg: #f6f3ed;
+  --surface: #fffdf9;
+  --surface-subtle: #ede8df;
+  --surface-hover: #f9f6f0;
+  --ink: #1c1917;
+  --ink-secondary: #44403c;
+  --ink-muted: #78716c;
+  --ink-faint: #a8a29e;
+  --border: #e5dfd4;
+  --border-strong: #d4cbbd;
 
-  --accent: #0f766e;
-  --accent-hover: #0d625b;
-  --accent-contrast: #ffffff;
-  --accent-soft: rgba(15, 118, 110, 0.09);
-  --accent-border: rgba(15, 118, 110, 0.28);
+  --accent: #0d6e66;
+  --accent-hover: #0a5852;
+  --accent-contrast: #fffdf9;
+  --accent-soft: rgba(13, 110, 102, 0.09);
+  --accent-border: rgba(13, 110, 102, 0.28);
 
-  --success: #15803d;
-  --success-soft: rgba(21, 128, 61, 0.1);
+  --warm: #c85a32;
+  --warm-soft: rgba(200, 90, 50, 0.11);
+
+  --success: #1b7a43;
+  --success-soft: rgba(27, 122, 67, 0.1);
   --warning: #b45309;
   --warning-soft: rgba(180, 83, 9, 0.11);
   --danger: #b91c1c;
   --danger-soft: rgba(185, 28, 28, 0.1);
 
-  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-md: 0 10px 28px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(15, 23, 42, 0.04);
-  --shadow-lg: 0 22px 48px rgba(15, 23, 42, 0.15), 0 4px 12px rgba(15, 23, 42, 0.06);
+  --shadow-xs: 0 1px 2px rgba(28, 25, 23, 0.04);
+  --shadow-sm: 0 1px 3px rgba(28, 25, 23, 0.06), 0 1px 2px rgba(28, 25, 23, 0.04);
+  --shadow-md: 0 10px 28px rgba(28, 25, 23, 0.08), 0 2px 6px rgba(28, 25, 23, 0.04);
+  --shadow-lg: 0 22px 48px rgba(28, 25, 23, 0.14), 0 4px 12px rgba(28, 25, 23, 0.06);
 
   --radius-xs: 5px;
   --radius-sm: 7px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
+  --radius-md: 11px;
+  --radius-lg: 15px;
   --radius-pill: 999px;
 
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-serif: "Iowan Old Style", "Palatino Linotype", Georgia, serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   --topbar-h: 56px;
@@ -45,22 +49,25 @@
 
 html[data-studio-theme="dark"] {
   color-scheme: dark;
-  --bg: #0f1418;
-  --surface: #161d24;
-  --surface-subtle: #1c242d;
-  --surface-hover: #1f2933;
-  --ink: #f1f5f9;
-  --ink-secondary: #cbd5e1;
-  --ink-muted: #94a3b8;
-  --ink-faint: #64748b;
-  --border: #25313d;
-  --border-strong: #334150;
+  --bg: #141311;
+  --surface: #1c1a17;
+  --surface-subtle: #24211d;
+  --surface-hover: #292520;
+  --ink: #f5f2ec;
+  --ink-secondary: #d6d0c4;
+  --ink-muted: #9e9689;
+  --ink-faint: #70695e;
+  --border: #2e2a24;
+  --border-strong: #3f3931;
 
-  --accent: #14b8a6;
-  --accent-hover: #2dd4bf;
-  --accent-contrast: #042f2e;
-  --accent-soft: rgba(20, 184, 166, 0.14);
-  --accent-border: rgba(20, 184, 166, 0.35);
+  --accent: #22b8a8;
+  --accent-hover: #38d0c0;
+  --accent-contrast: #062825;
+  --accent-soft: rgba(34, 184, 168, 0.14);
+  --accent-border: rgba(34, 184, 168, 0.35);
+
+  --warm: #e07a52;
+  --warm-soft: rgba(224, 122, 82, 0.16);
 
   --success: #34d399;
   --success-soft: rgba(52, 211, 153, 0.13);
@@ -2139,6 +2146,21 @@ a:hover {
 }
 
 /* ==================== RESPONSIVE BREAKPOINTS ==================== */
+@media (max-width: 1200px) {
+  .site-subline {
+    display: none;
+  }
+
+  .live-link-pill {
+    max-width: 150px;
+  }
+
+  .nav-tab {
+    padding: 5px 9px;
+    font-size: 12px;
+  }
+}
+
 @media (max-width: 980px) {
   .topbar {
     flex-wrap: wrap;
@@ -2177,7 +2199,7 @@ a:hover {
   }
 
   .design-split {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .design-split[data-mobile-pane="chat"] .preview-pane {
@@ -2209,6 +2231,237 @@ a:hover {
   .scroll-page {
     padding: 16px 12px 40px;
   }
+}
+
+/* ==================== LAYOUT CONTAINMENT & ALOHA CRAFT FIXES ==================== */
+.topbar {
+  min-width: 0;
+}
+
+.topbar-left {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.site-subline {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.primary-nav {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.auth-card .pill {
+  white-space: normal;
+  word-break: break-word;
+  border-radius: var(--radius-sm);
+  padding: 6px 10px;
+  align-items: flex-start;
+  line-height: 1.4;
+}
+
+.aloha-manifesto-strip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  padding: 4px 0 2px;
+}
+
+.design-split {
+  grid-template-columns: minmax(310px, 385px) minmax(0, 1fr);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.chat-pane {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.preview-pane {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.preview-stage {
+  min-width: 0;
+  width: 100%;
+}
+
+.preview-device {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.preview-chrome {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.preview-chrome-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 0;
+  overflow: hidden;
+}
+
+.preview-origin {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quick-prompts {
+  flex-wrap: wrap;
+  overflow-x: visible;
+  gap: 6px;
+}
+
+.composer-hint {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.modal-dialog {
+  max-height: calc(100dvh - 32px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-body {
+  overflow-y: auto;
+  min-height: 0;
+}
+
+.range-input {
+  appearance: auto;
+  -webkit-appearance: auto;
+  background: transparent;
+  height: auto;
+  border: 0;
+  padding: 2px 0;
+}
+
+/* ==================== ANTIGRAVITY CLI HERO & KERNBOX TERMINAL ==================== */
+.agy-hero-card {
+  border: 1px solid var(--accent-border);
+  background: linear-gradient(135deg, var(--surface) 0%, var(--accent-soft) 100%);
+  border-radius: var(--radius-md);
+  padding: 18px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.agy-hero-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.agy-hero-title {
+  margin: 0;
+  font-family: var(--font-serif);
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--ink);
+}
+
+.agy-hero-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.agy-oauth-url-box {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.agy-oauth-url-text {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink);
+  word-break: break-all;
+  flex: 1 1 260px;
+}
+
+.modal-dialog.is-terminal {
+  width: min(900px, calc(100vw - 24px));
+  height: min(640px, calc(100dvh - 32px));
+}
+
+.terminal-preset-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 16px;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.terminal-url-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 16px;
+  background: var(--accent-soft);
+  border-bottom: 1px solid var(--accent-border);
+  font-size: 12px;
+}
+
+.terminal-screen {
+  flex: 1;
+  min-height: 220px;
+  margin: 0;
+  padding: 14px 16px;
+  background: #141311;
+  color: #f3efe6;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  line-height: 1.5;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  outline: none;
+}
+
+.terminal-input-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
 }
 
 @media (prefers-reduced-motion: reduce) {

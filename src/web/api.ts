@@ -265,7 +265,12 @@ export type StudioWsEvent =
   | { type: "mail"; mail: MailLogRecord }
   | { type: "run_start"; runId: string; label?: string }
   | { type: "run_end"; runId: string; status?: string; costUsd?: number; summary?: string }
-  | { type: "bootstrap"; bootstrap: StudioBootstrapPayload };
+  | { type: "bootstrap"; bootstrap: StudioBootstrapPayload }
+  | { type: "terminal:started"; preset: string; label: string }
+  | { type: "terminal:data"; data: string }
+  | { type: "terminal:url"; url: string }
+  | { type: "terminal:exit"; exitCode: number }
+  | { type: "terminal:error"; error: string };
 
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);
@@ -590,6 +595,54 @@ export const studioApi = {
     });
   },
 
+  async agyStatus(): Promise<{ installed: boolean; authenticated: boolean; version: string | null; detail: string }> {
+    return requestJson("/api/cli/agy/status");
+  },
+
+  async agyLoginStart(): Promise<{
+    ok: boolean;
+    sessionId: string;
+    url: string | null;
+    output: string;
+    done: boolean;
+    exitCode: number | null;
+  }> {
+    return requestJson("/api/cli/agy/login/start", { method: "POST", body: JSON.stringify({}) });
+  },
+
+  async agyLoginPoll(sessionId: string): Promise<{
+    ok: boolean;
+    sessionId: string;
+    url: string | null;
+    output: string;
+    done: boolean;
+    exitCode: number | null;
+    authenticated: boolean;
+  }> {
+    return requestJson(`/api/cli/agy/login/poll?sessionId=${encodeURIComponent(sessionId)}`);
+  },
+
+  async agyLoginCode(
+    sessionId: string,
+    code: string
+  ): Promise<{
+    ok: boolean;
+    authenticated: boolean;
+    done: boolean;
+    exitCode: number | null;
+    output: string;
+    detail: string;
+  }> {
+    return requestJson("/api/cli/agy/login/code", {
+      method: "POST",
+      body: JSON.stringify({ sessionId, code })
+    });
+  },
+
+  async agyLogout(): Promise<{ ok: boolean; output: string }> {
+    return requestJson("/api/cli/agy/logout", { method: "POST", body: JSON.stringify({}) });
+  },
+
   async listFiles(): Promise<AppFileEntry[]> {
     const raw = await requestJson<{ files?: Array<AppFileEntry | string> } | Array<AppFileEntry | string>>("/api/files");
     const list = Array.isArray(raw) ? raw : Array.isArray(raw.files) ? raw.files : [];
@@ -703,6 +756,20 @@ function normalizeWsEvent(raw: unknown): StudioWsEvent | null {
       };
     case "bootstrap":
       return { type: "bootstrap", bootstrap: (raw.bootstrap ?? payload.bootstrap ?? payload) as StudioBootstrapPayload };
+    case "terminal:started":
+      return {
+        type: "terminal:started",
+        preset: String(raw.preset ?? ""),
+        label: String(raw.label ?? "")
+      };
+    case "terminal:data":
+      return { type: "terminal:data", data: String(raw.data ?? "") };
+    case "terminal:url":
+      return { type: "terminal:url", url: String(raw.url ?? "") };
+    case "terminal:exit":
+      return { type: "terminal:exit", exitCode: typeof raw.exitCode === "number" ? raw.exitCode : 0 };
+    case "terminal:error":
+      return { type: "terminal:error", error: String(raw.error ?? "Terminal error") };
     default:
       return null;
   }
@@ -722,6 +789,14 @@ export class StudioSocketClient {
   ) {
     this.onEvent = onEvent;
     this.onStateChange = onStateChange;
+  }
+
+  send(payload: Record<string, unknown>): boolean {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      return false;
+    }
+    this.ws.send(JSON.stringify(payload));
+    return true;
   }
 
   connect(): void {

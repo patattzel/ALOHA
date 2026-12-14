@@ -34,6 +34,7 @@ import type {
   SiteConfig,
   StudioBootstrapPayload,
   TableSchemaInfo,
+  TerminalPresetId,
   ThemePresetId,
   ThemeTokens
 } from "../shared/types.js";
@@ -164,6 +165,8 @@ interface ToastItem {
 type ModalState =
   | { kind: "none" }
   | { kind: "onboarding"; step: 1 | 2 | 3 }
+  | { kind: "agy_login" }
+  | { kind: "cli_terminal"; preset: TerminalPresetId }
   | { kind: "restore"; checkpoint: CheckpointSummary }
   | { kind: "create_user" }
   | { kind: "reset_password"; user: AppUserSummary }
@@ -173,6 +176,13 @@ type ModalState =
   | { kind: "test_mail" }
   | { kind: "simulate_inbound_mail" }
   | { kind: "ai_profile"; mode: "export" | "import"; exportedText: string };
+
+interface AgyStatusInfo {
+  installed: boolean;
+  authenticated: boolean;
+  version: string | null;
+  detail: string;
+}
 
 interface StudioState {
   phase: "loading" | "unauthenticated" | "error" | "ready";
@@ -221,6 +231,21 @@ interface StudioState {
   draftSecretName: string;
   draftSecretValue: string;
   installingCliId: string | null;
+
+  // Antigravity CLI (Stage 1) & Kernbox Web-Terminal (Stage 2)
+  agyStatus: AgyStatusInfo | null;
+  agyStatusLoading: boolean;
+  agyLoginSessionId: string | null;
+  agyLoginUrl: string | null;
+  agyLoginOutput: string;
+  agyLoginBusy: boolean;
+  agyLoginError: string | null;
+  terminalPreset: TerminalPresetId;
+  terminalLabel: string;
+  terminalRunning: boolean;
+  terminalOutput: string;
+  terminalUrl: string | null;
+  terminalError: string | null;
 
   // Onboarding drafts
   obAdapter: AgentAdapterId;
@@ -297,12 +322,26 @@ const state: StudioState = {
   mailLogs: [],
 
   draftSitePassword: "",
-  draftSecretName: "ANTHROPIC_API_KEY",
+  draftSecretName: "",
   draftSecretValue: "",
   installingCliId: null,
 
-  obAdapter: "opencode",
-  obProvider: "anthropic",
+  agyStatus: null,
+  agyStatusLoading: false,
+  agyLoginSessionId: null,
+  agyLoginUrl: null,
+  agyLoginOutput: "",
+  agyLoginBusy: false,
+  agyLoginError: null,
+  terminalPreset: "agy-login",
+  terminalLabel: "agy login --no-browser",
+  terminalRunning: false,
+  terminalOutput: "",
+  terminalUrl: null,
+  terminalError: null,
+
+  obAdapter: "antigravity",
+  obProvider: "gemini",
   obApiKey: "",
   obSiteName: "My ALOHA Site",
   obStarterId: "portal-auth",
@@ -652,7 +691,90 @@ function handleWsEvent(event: StudioWsEvent): void {
         renderMainBody();
       }
       break;
+    case "terminal:started":
+      state.terminalRunning = true;
+      state.terminalLabel = event.label || event.preset;
+      state.terminalError = null;
+      if (state.modal.kind === "cli_terminal") renderModal();
+      break;
+    case "terminal:data": {
+      const cleanChunk = event.data
+        .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
+        .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
+        .replace(/\r\n/g, "\n")
+        .replace(/\r/g, "\n");
+      state.terminalOutput = (state.terminalOutput + cleanChunk).slice(-48_000);
+      const screen = document.getElementById("cli-terminal-screen");
+      if (screen) {
+        screen.textContent = state.terminalOutput;
+        screen.scrollTop = screen.scrollHeight;
+      }
+      break;
+    }
+    case "terminal:url":
+      state.terminalUrl = event.url;
+      if (state.modal.kind === "cli_terminal") renderModal();
+      break;
+    case "terminal:exit":
+      state.terminalRunning = false;
+      state.terminalOutput += `\n[Process exited with code ${event.exitCode}]\n`;
+      if (state.modal.kind === "cli_terminal") renderModal();
+      void refreshAgyStatus();
+      break;
+    case "terminal:error":
+      state.terminalRunning = false;
+      state.terminalError = event.error;
+      state.terminalOutput += `\n[Error] ${event.error}\n`;
+      if (state.modal.kind === "cli_terminal") renderModal();
+      break;
   }
+}
+
+async function refreshAgyStatus(): Promise<void> {
+  if (state.agyStatusLoading) return;
+  state.agyStatusLoading = true;
+  try {
+    state.agyStatus = await studioApi.agyStatus();
+  } catch {
+    // ignore transient status probe errors
+  } finally {
+    state.agyStatusLoading = false;
+    if (state.activeTab === "settings") renderMainBody();
+    if (state.modal.kind === "agy_login") renderModal();
+  }
+}
+
+function openCliTerminal(preset: TerminalPresetId = "agy-login"): void {
+  state.terminalPreset = preset;
+  state.terminalOutput = "";
+  state.terminalUrl = null;
+  state.terminalError = null;
+  state.terminalRunning = false;
+  state.modal = { kind: "cli_terminal", preset };
+  renderModal();
+  startCliTerminalPreset(preset);
+}
+
+function startCliTerminalPreset(preset: TerminalPresetId): void {
+  state.terminalPreset = preset;
+  state.terminalOutput = `Starting ${preset} in isolated aloha-agent sandbox…\n`;
+  state.terminalUrl = null;
+  state.terminalError = null;
+  state.terminalRunning = false;
+  if (state.modal.kind === "cli_terminal") {
+    state.modal = { kind: "cli_terminal", preset };
+    renderModal();
+  }
+  const sent = wsClient?.send({ type: "terminal:start", preset, cols: 100, rows: 26 });
+  if (!sent) {
+    state.terminalError = "WebSocket is still connecting. Please wait a second and click Restart.";
+    if (state.modal.kind === "cli_terminal") renderModal();
+  }
+}
+
+function stopCliTerminal(): void {
+  wsClient?.send({ type: "terminal:stop" });
+  state.terminalRunning = false;
 }
 
 // ==================== TOP-LEVEL RENDER ORCHESTRATION ====================
@@ -873,15 +995,15 @@ function renderTopbar(): void {
       </button>
       <button class="nav-tab ${state.activeTab === "data" ? "is-active" : ""}" data-nav-tab="data" role="tab" aria-selected="${state.activeTab === "data"}">
         ${icon("table", 14)}
-        <span>Data, Users &amp; Mail</span>
+        <span>Data &amp; Mail</span>
       </button>
       <button class="nav-tab ${state.activeTab === "history" ? "is-active" : ""}" data-nav-tab="history" role="tab" aria-selected="${state.activeTab === "history"}">
         ${icon("clock", 14)}
-        <span>Time Machine</span>
+        <span>History</span>
       </button>
       <button class="nav-tab ${state.activeTab === "settings" ? "is-active" : ""}" data-nav-tab="settings" role="tab" aria-selected="${state.activeTab === "settings"}">
         ${icon("share", 14)}
-        <span>Share &amp; AI</span>
+        <span>AI &amp; Share</span>
       </button>
     </nav>
 
@@ -915,9 +1037,14 @@ function renderTopbar(): void {
       `
       }
 
+      <button id="btn-cli-terminal-top" class="btn" title="Open Kernbox CLI Terminal (agy, claude, codex, gemini, opencode)">
+        ${icon("terminal", 14)}
+        <span class="btn-label-desktop">CLI</span>
+      </button>
+
       <button id="btn-expert-toggle" class="btn ${state.expertOpen ? "is-active" : ""}" title="Expert Mode: code editor, diffs & CLI stream">
         ${icon("code", 14)}
-        <span class="btn-label-desktop">Expert</span>
+        <span class="btn-label-desktop">Code</span>
       </button>
 
       <button id="btn-logout" class="btn btn-ghost btn-icon" title="Sign out (${escapeHtml(b.user.name)})" aria-label="Sign out">
@@ -934,6 +1061,9 @@ function renderTopbar(): void {
   });
 
   document.getElementById("btn-studio-theme")?.addEventListener("click", toggleStudioTheme);
+  document.getElementById("btn-cli-terminal-top")?.addEventListener("click", () => {
+    openCliTerminal("agy-login");
+  });
 
   document.getElementById("btn-health-pill")?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -1066,6 +1196,9 @@ function switchPrimaryTab(tab: PrimaryTab): void {
   renderMainBody();
   if (tab === "data" && !state.dataLoading) {
     void refreshDataTab();
+  }
+  if (tab === "settings") {
+    void refreshAgyStatus();
   }
 }
 
@@ -1562,14 +1695,22 @@ function renderPreviewChrome(): void {
       ? `<span class="pill pill-warning">Preview · ${escapeHtml(pending)} unpublished</span>`
       : `<span class="pill pill-success">In sync with live</span>`;
 
-  const displayUrl = buildPreviewIframeUrl(b.previewUrl, state.previewRoute, "").replace(/\?$/, "");
+  let displayUrl = state.previewRoute || "/";
+  try {
+    const parsed = new URL(buildPreviewIframeUrl(b.previewUrl, state.previewRoute, ""));
+    parsed.searchParams.delete("__aloha_preview_token");
+    const qs = parsed.searchParams.toString();
+    displayUrl = `${parsed.host}${parsed.pathname}${qs ? `?${qs}` : ""}`;
+  } catch {
+    displayUrl = state.previewRoute || "/";
+  }
 
   chrome.innerHTML = `
-    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+    <div class="preview-chrome-left">
       ${statusPill}
-      <span class="preview-origin">${escapeHtml(displayUrl)}</span>
+      <span class="preview-origin" title="${escapeHtml(displayUrl)}">${escapeHtml(displayUrl)}</span>
     </div>
-    <span class="pill">${escapeHtml(b.theme.preset)} · ${escapeHtml(b.theme.colorMode)}</span>
+    <span class="pill" style="flex-shrink:0;">${escapeHtml(b.theme.preset)} · ${escapeHtml(b.theme.colorMode)}</span>
   `;
 }
 
@@ -2680,6 +2821,7 @@ function renderShareAiTab(main: HTMLElement): void {
   ];
 
   const adapterOptions: Array<{ id: AgentAdapterId; label: string }> = [
+    { id: "antigravity", label: "Google Antigravity CLI (agy · AGY Account)" },
     { id: "opencode", label: "OpenCode (75+ providers & Ollama)" },
     { id: "claude-code", label: "Claude Code CLI" },
     { id: "codex", label: "OpenAI Codex CLI" },
@@ -2689,15 +2831,25 @@ function renderShareAiTab(main: HTMLElement): void {
     { id: "custom", label: "Custom CLI Command" }
   ];
 
+  const agyTool = cliTools.find((t) => t.id === "antigravity");
+  const agyInstalled = Boolean(agyTool?.installed || state.agyStatus?.installed);
+  const agyAuthed = Boolean(state.agyStatus?.authenticated);
+  const agyActive = agent.adapter === "antigravity";
+
   main.innerHTML = `
     <div class="scroll-page">
       <div class="page-container is-narrow">
         <div class="page-header">
           <div>
-            <h1 class="page-title">Share, Security &amp; AI Assistant</h1>
-            <p class="page-subtitle">Configure site access, publishing workflow, CLI adapters, encrypted API keys, and daily spend caps.</p>
+            <h1 class="page-title">AI Assistant, Sharing &amp; Security</h1>
+            <p class="page-subtitle">Connect your Antigravity (agy) or BYO-CLI account, configure site access, encrypted keys, and spend caps.</p>
+            <div class="aloha-manifesto-strip">ALOHA Philosophy · Live OpenResty + Lapis + HTMX · Zero lock-in, your server, your AI.</div>
           </div>
-          <div style="display:flex;gap:8px;">
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button id="btn-open-cli-terminal-settings" type="button" class="btn">
+              ${icon("terminal", 14)}
+              <span>CLI Terminal</span>
+            </button>
             <button id="btn-open-ai-profile-import" type="button" class="btn">
               ${icon("upload", 14)}
               <span>Import AI Profile</span>
@@ -2708,6 +2860,65 @@ function renderShareAiTab(main: HTMLElement): void {
             </button>
           </div>
         </div>
+
+        <!-- Antigravity CLI (agy) & Account Sign-In Hero -->
+        <section class="agy-hero-card">
+          <div class="agy-hero-head">
+            <div style="display:flex;flex-direction:column;gap:4px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+                <h2 class="agy-hero-title">Google Antigravity CLI (<span class="mono">agy</span>)</h2>
+                ${
+                  agyAuthed
+                    ? `<span class="pill pill-success">${icon("check", 12)} Connected to AGY Account</span>`
+                    : agyInstalled
+                      ? `<span class="pill pill-warning">Installed · Sign in required</span>`
+                      : `<span class="pill">Not installed</span>`
+                }
+                ${agyActive ? `<span class="pill pill-accent">Active AI</span>` : ""}
+              </div>
+              <p class="card-desc">
+                Use your Google Antigravity subscription directly via <code class="mono">agy acp</code> without separate API keys.
+                Credentials are stored persistently in an isolated <code class="mono">aloha-agent</code> sandbox (UID 2001) — unreachable by your live web app.
+              </p>
+              ${
+                state.agyStatus?.version
+                  ? `<div style="font-size:11.5px;color:var(--ink-muted);"><span class="mono">${escapeHtml(state.agyStatus.version)}</span> · ${escapeHtml(state.agyStatus.detail)}</div>`
+                  : ""
+              }
+            </div>
+            <div class="agy-hero-actions">
+              ${
+                !agyInstalled
+                  ? `
+                <button id="btn-agy-install" type="button" class="btn btn-primary" ${state.installingCliId === "antigravity" ? "disabled" : ""}>
+                  ${icon("download", 14)}
+                  <span>${state.installingCliId === "antigravity" ? "Installing agy…" : "1-Click Install agy"}</span>
+                </button>
+              `
+                  : `
+                <button id="btn-agy-login-guided" type="button" class="btn ${agyAuthed ? "" : "btn-primary"}">
+                  ${icon("key", 14)}
+                  <span>${agyAuthed ? "Re-authenticate AGY" : "Sign in with Antigravity Account"}</span>
+                </button>
+                ${
+                  !agyActive
+                    ? `<button id="btn-agy-activate" type="button" class="btn btn-primary">${icon("sparkles", 14)} Use agy for Studio</button>`
+                    : ""
+                }
+                ${
+                  agyAuthed
+                    ? `<button id="btn-agy-logout" type="button" class="btn btn-ghost btn-sm">Sign out</button>`
+                    : ""
+                }
+              `
+              }
+              <button id="btn-agy-open-terminal" type="button" class="btn">
+                ${icon("terminal", 14)}
+                <span>Open CLI Terminal</span>
+              </button>
+            </div>
+          </div>
+        </section>
 
         <!-- 1. Site Access & Publishing -->
         <section class="card card-pad" style="display:flex;flex-direction:column;gap:16px;">
@@ -2858,7 +3069,7 @@ function renderShareAiTab(main: HTMLElement): void {
           <div class="divider"></div>
 
           <div>
-            <div style="font-size:12.5px;font-weight:600;margin-bottom:8px;">1-Click CLI Tool Manager (<span class="mono">/app/data/studio/tools</span>)</div>
+            <div style="font-size:12.5px;font-weight:600;margin-bottom:8px;">1-Click CLI Tool Manager (Persistent Studio Tools)</div>
             <div class="cli-tools-list">
               ${cliTools
                 .map(
@@ -2875,10 +3086,20 @@ function renderShareAiTab(main: HTMLElement): void {
                       ${tool.supportsSubscriptionLogin ? " · OAuth / API key" : ""}
                     </div>
                   </div>
-                  <button type="button" class="btn btn-sm ${tool.installed ? "" : "btn-primary"}" data-install-cli="${escapeHtml(tool.id)}" ${state.installingCliId === tool.id ? "disabled" : ""}>
-                    ${icon(tool.installed ? "refresh" : "download", 12)}
-                    <span>${state.installingCliId === tool.id ? "Installing…" : tool.installed ? "Update" : "Install"}</span>
-                  </button>
+                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                    ${
+                      tool.installed
+                        ? `<button type="button" class="btn btn-sm" data-cli-terminal="${escapeHtml(tool.id === "antigravity" ? "agy-login" : tool.id)}" title="Open interactive login terminal for ${escapeHtml(tool.name)}">
+                            ${icon("terminal", 12)}
+                            <span>Login</span>
+                          </button>`
+                        : ""
+                    }
+                    <button type="button" class="btn btn-sm ${tool.installed ? "" : "btn-primary"}" data-install-cli="${escapeHtml(tool.id)}" ${state.installingCliId === tool.id ? "disabled" : ""}>
+                      ${icon(tool.installed ? "refresh" : "download", 12)}
+                      <span>${state.installingCliId === tool.id ? "Installing…" : tool.installed ? "Update" : "Install"}</span>
+                    </button>
+                  </div>
                 </div>
               `
                 )
@@ -3108,6 +3329,76 @@ function renderShareAiTab(main: HTMLElement): void {
     }
   });
 
+  document.getElementById("btn-open-cli-terminal-settings")?.addEventListener("click", () => {
+    openCliTerminal("agy-login");
+  });
+
+  document.getElementById("btn-agy-open-terminal")?.addEventListener("click", () => {
+    openCliTerminal(agyInstalled ? "agy-login" : "shell");
+  });
+
+  document.getElementById("btn-agy-install")?.addEventListener("click", async () => {
+    state.installingCliId = "antigravity";
+    renderMainBody();
+    try {
+      const res = await studioApi.installCliTool("antigravity");
+      if (res.cliTools) b.cliTools = res.cliTools;
+      await refreshAgyStatus();
+      addToast("Google Antigravity CLI (agy) installed! Now click Sign in with Antigravity Account.", "success");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Failed to install Antigravity CLI.", "danger");
+    } finally {
+      state.installingCliId = null;
+      renderMainBody();
+    }
+  });
+
+  document.getElementById("btn-agy-login-guided")?.addEventListener("click", () => {
+    state.agyLoginSessionId = null;
+    state.agyLoginUrl = null;
+    state.agyLoginOutput = "";
+    state.agyLoginError = null;
+    state.modal = { kind: "agy_login" };
+    renderModal();
+  });
+
+  document.getElementById("btn-agy-activate")?.addEventListener("click", async () => {
+    try {
+      const res = await studioApi.saveSettings({
+        agentConfig: {
+          ...agent,
+          adapter: "antigravity",
+          provider: "gemini",
+          builderModel: "antigravity-default",
+          guardModel: "antigravity-default"
+        }
+      });
+      b.config = res.config;
+      renderTopbar();
+      renderMainBody();
+      addToast("Switched active Studio AI to Google Antigravity CLI (agy).", "success");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Failed to activate agy.", "danger");
+    }
+  });
+
+  document.getElementById("btn-agy-logout")?.addEventListener("click", async () => {
+    try {
+      await studioApi.agyLogout();
+      await refreshAgyStatus();
+      addToast("Signed out of Antigravity CLI.", "info");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Failed to sign out.", "danger");
+    }
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-cli-terminal]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const preset = (btn.dataset.cliTerminal || "agy-login") as TerminalPresetId;
+      openCliTerminal(preset);
+    });
+  });
+
   main.querySelectorAll<HTMLButtonElement>("[data-install-cli]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.dataset.installCli as CliToolStatus["id"];
@@ -3118,6 +3409,9 @@ function renderShareAiTab(main: HTMLElement): void {
         if (res.cliTools) b.cliTools = res.cliTools;
         else if (res.tool) {
           b.cliTools = b.cliTools.map((t) => (t.id === res.tool!.id ? res.tool! : t));
+        }
+        if (id === "antigravity") {
+          await refreshAgyStatus();
         }
         addToast(res.message || `${id} is ready.`, "success");
       } catch (err) {
@@ -3591,6 +3885,16 @@ function renderModal(): void {
 
   if (m.kind === "onboarding") {
     renderOnboardingModal(root, m.step);
+    return;
+  }
+
+  if (m.kind === "agy_login") {
+    renderAgyLoginModal(root);
+    return;
+  }
+
+  if (m.kind === "cli_terminal") {
+    renderCliTerminalModal(root, m.preset);
     return;
   }
 
@@ -4126,14 +4430,303 @@ function renderModal(): void {
   }
 }
 
+function renderAgyLoginModal(root: HTMLElement): void {
+  const authed = Boolean(state.agyStatus?.authenticated);
+  const safeLoginUrl = state.agyLoginUrl ? safeUrl(state.agyLoginUrl, "") : "";
+
+  root.innerHTML = `
+    <div id="modal-backdrop" class="modal-backdrop">
+      <div class="modal-dialog is-lg" role="dialog" aria-label="Sign in with Antigravity Account">
+        <div class="modal-head">
+          <div>
+            <h2 class="modal-title">Sign in with Google Antigravity (<span class="mono">agy</span>)</h2>
+            <div class="card-desc">Headless OAuth sign-in stored persistently in the isolated <code class="mono">aloha-agent</code> sandbox (UID 2001).</div>
+          </div>
+          <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+        </div>
+
+        <div class="modal-body" style="display:flex;flex-direction:column;gap:14px;">
+          ${
+            authed
+              ? `<div class="pill pill-success">${icon("check", 13)} Antigravity CLI is signed in and ready!</div>`
+              : ""
+          }
+          ${
+            state.agyLoginError
+              ? `<div class="pill pill-danger" style="white-space:normal;word-break:break-word;">${icon("alert-triangle", 13)} ${escapeHtml(state.agyLoginError)}</div>`
+              : ""
+          }
+
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div style="font-size:13px;font-weight:600;">Step 1 — Start login &amp; open Google Antigravity sign-in page</div>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <button id="btn-agy-start-flow" type="button" class="btn btn-primary" ${state.agyLoginBusy ? "disabled" : ""}>
+                ${icon("key", 14)}
+                <span>${state.agyLoginBusy ? "Generating sign-in link…" : state.agyLoginSessionId ? "Generate New Link" : "Start agy Sign-In"}</span>
+              </button>
+              <button id="btn-agy-switch-terminal" type="button" class="btn">
+                ${icon("terminal", 14)}
+                <span>Prefer Interactive CLI Terminal</span>
+              </button>
+            </div>
+          </div>
+
+          ${
+            safeLoginUrl
+              ? `
+            <div class="agy-oauth-url-box">
+              <div class="agy-oauth-url-text">${escapeHtml(safeLoginUrl)}</div>
+              <a href="${escapeHtml(safeLoginUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+                ${icon("external-link", 13)}
+                <span>Open Sign-In Page</span>
+              </a>
+            </div>
+          `
+              : state.agyLoginSessionId
+                ? `<div style="font-size:12px;color:var(--ink-muted);">Waiting for <code class="mono">agy login --no-browser</code> to output the sign-in URL… <button id="btn-agy-poll-now" type="button" class="btn btn-sm" style="margin-left:6px;">Refresh Output</button></div>`
+                : ""
+          }
+
+          ${
+            state.agyLoginSessionId
+              ? `
+            <form id="agy-code-form" style="display:flex;flex-direction:column;gap:8px;">
+              <label class="field">
+                <span class="field-label">Step 2 — Paste the authorization code shown in your browser</span>
+                <div style="display:flex;gap:8px;">
+                  <input id="agy-code-input" class="input mono" type="text" placeholder="Paste authorization code here…" required autocomplete="off" style="flex:1;" />
+                  <button id="btn-agy-submit-code" type="submit" class="btn btn-primary" ${state.agyLoginBusy ? "disabled" : ""}>
+                    ${icon("check", 14)}
+                    <span>Connect Account</span>
+                  </button>
+                </div>
+              </label>
+            </form>
+          `
+              : ""
+          }
+
+          ${
+            state.agyLoginOutput
+              ? `
+            <div>
+              <div class="field-label" style="margin-bottom:4px;">CLI Output</div>
+              <pre class="terminal-screen" style="max-height:180px;min-height:90px;border-radius:var(--radius-sm);">${escapeHtml(state.agyLoginOutput)}</pre>
+            </div>
+          `
+              : ""
+          }
+        </div>
+
+        <div class="modal-foot">
+          <button id="btn-modal-cancel" type="button" class="btn">Close</button>
+        </div>
+      </div>
+    </div>
+  `;
+
+  bindModalClose();
+
+  document.getElementById("btn-agy-switch-terminal")?.addEventListener("click", () => {
+    openCliTerminal("agy-login");
+  });
+
+  document.getElementById("btn-agy-start-flow")?.addEventListener("click", async () => {
+    state.agyLoginBusy = true;
+    state.agyLoginError = null;
+    renderModal();
+    try {
+      const res = await studioApi.agyLoginStart();
+      state.agyLoginSessionId = res.sessionId;
+      state.agyLoginUrl = res.url;
+      state.agyLoginOutput = res.output;
+      if (!res.url && !res.done) {
+        window.setTimeout(async () => {
+          if (state.modal.kind !== "agy_login" || state.agyLoginSessionId !== res.sessionId) return;
+          try {
+            const p = await studioApi.agyLoginPoll(res.sessionId);
+            state.agyLoginUrl = p.url ?? state.agyLoginUrl;
+            state.agyLoginOutput = p.output;
+            renderModal();
+          } catch {
+            // ignore
+          }
+        }, 1800);
+      }
+    } catch (err) {
+      state.agyLoginError = err instanceof Error ? err.message : "Could not start agy login.";
+    } finally {
+      state.agyLoginBusy = false;
+      renderModal();
+    }
+  });
+
+  document.getElementById("btn-agy-poll-now")?.addEventListener("click", async () => {
+    if (!state.agyLoginSessionId) return;
+    try {
+      const p = await studioApi.agyLoginPoll(state.agyLoginSessionId);
+      state.agyLoginUrl = p.url ?? state.agyLoginUrl;
+      state.agyLoginOutput = p.output;
+      if (p.authenticated) {
+        await refreshAgyStatus();
+        addToast("Connected to Google Antigravity!", "success");
+      }
+      renderModal();
+    } catch (err) {
+      state.agyLoginError = err instanceof Error ? err.message : "Poll failed.";
+      renderModal();
+    }
+  });
+
+  document.getElementById("agy-code-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.agyLoginSessionId) return;
+    const code = (document.getElementById("agy-code-input") as HTMLInputElement).value.trim();
+    if (!code) return;
+    state.agyLoginBusy = true;
+    state.agyLoginError = null;
+    renderModal();
+    try {
+      const res = await studioApi.agyLoginCode(state.agyLoginSessionId, code);
+      state.agyLoginOutput = res.output;
+      await refreshAgyStatus();
+      if (res.authenticated) {
+        addToast("Signed in to Google Antigravity CLI (agy)!", "success");
+        state.modal = { kind: "none" };
+        renderModal();
+        renderMainBody();
+        return;
+      }
+      state.agyLoginError = res.detail || "Code submitted — check output below or try again.";
+    } catch (err) {
+      state.agyLoginError = err instanceof Error ? err.message : "Failed to submit code.";
+    } finally {
+      state.agyLoginBusy = false;
+      renderModal();
+    }
+  });
+}
+
+function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): void {
+  const presets: Array<{ id: TerminalPresetId; label: string }> = [
+    { id: "agy-login", label: "agy login" },
+    { id: "agy", label: "agy" },
+    { id: "claude-code", label: "claude" },
+    { id: "codex", label: "codex" },
+    { id: "gemini", label: "gemini" },
+    { id: "opencode", label: "opencode" },
+    { id: "shell", label: "bash (sandbox)" }
+  ];
+  const safeDetectedUrl = state.terminalUrl ? safeUrl(state.terminalUrl, "") : "";
+
+  root.innerHTML = `
+    <div id="modal-backdrop" class="modal-backdrop">
+      <div class="modal-dialog is-terminal" role="dialog" aria-label="Kernbox CLI Terminal">
+        <div class="modal-head">
+          <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+            ${icon("terminal", 16)}
+            <div style="min-width:0;">
+              <h2 class="modal-title" style="display:flex;align-items:center;gap:8px;">
+                <span>CLI Terminal</span>
+                <span class="pill ${state.terminalRunning ? "pill-success" : ""}">${state.terminalRunning ? "Running" : "Stopped"}</span>
+              </h2>
+              <div class="card-desc">Isolated <code class="mono">aloha-agent</code> sandbox (UID 2001) · Persistent OAuth home · Zero access to Studio secrets</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;">
+            <button id="btn-term-restart" type="button" class="btn btn-sm">${icon("refresh", 12)} Restart</button>
+            <button id="btn-term-ctrlc" type="button" class="btn btn-sm" title="Send Ctrl+C">Ctrl+C</button>
+            <button id="btn-term-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+          </div>
+        </div>
+
+        <div class="terminal-preset-bar">
+          ${presets
+            .map(
+              (p) => `
+            <button type="button" class="btn btn-sm ${preset === p.id ? "btn-primary" : ""}" data-term-preset="${escapeHtml(p.id)}">
+              <span class="mono">${escapeHtml(p.label)}</span>
+            </button>
+          `
+            )
+            .join("")}
+        </div>
+
+        ${
+          safeDetectedUrl
+            ? `
+          <div class="terminal-url-banner">
+            <span style="font-weight:500;">Sign-in URL detected:</span>
+            <a href="${escapeHtml(safeDetectedUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+              ${icon("external-link", 12)}
+              <span>Open in Browser</span>
+            </a>
+          </div>
+        `
+            : ""
+        }
+
+        <pre id="cli-terminal-screen" class="terminal-screen" tabindex="0">${escapeHtml(state.terminalOutput || "Select a CLI preset above to start.")}</pre>
+
+        <form id="cli-terminal-form" class="terminal-input-bar">
+          <input id="cli-terminal-input" class="input mono" type="text" placeholder="Type command or paste OAuth code, then press Enter…" autocomplete="off" style="flex:1;" />
+          <button type="submit" class="btn btn-primary btn-sm">Send Line</button>
+        </form>
+      </div>
+    </div>
+  `;
+
+  const closeTermModal = () => {
+    stopCliTerminal();
+    state.modal = { kind: "none" };
+    renderModal();
+    void refreshAgyStatus();
+  };
+
+  document.getElementById("btn-term-close")?.addEventListener("click", closeTermModal);
+  document.getElementById("modal-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) closeTermModal();
+  });
+
+  document.getElementById("btn-term-restart")?.addEventListener("click", () => {
+    startCliTerminalPreset(state.terminalPreset);
+  });
+
+  document.getElementById("btn-term-ctrlc")?.addEventListener("click", () => {
+    wsClient?.send({ type: "terminal:input", data: "\x03" });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-term-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.termPreset as TerminalPresetId;
+      startCliTerminalPreset(next);
+    });
+  });
+
+  document.getElementById("cli-terminal-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const inp = document.getElementById("cli-terminal-input") as HTMLInputElement | null;
+    if (!inp) return;
+    const val = inp.value;
+    wsClient?.send({ type: "terminal:input", data: val + "\r" });
+    inp.value = "";
+    inp.focus();
+  });
+
+  const screen = document.getElementById("cli-terminal-screen");
+  if (screen) {
+    screen.scrollTop = screen.scrollHeight;
+  }
+}
+
 function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
   const obCliOptions: Array<{ id: AgentAdapterId; title: string; desc: string }> = [
+    { id: "antigravity", title: "Google Antigravity CLI (agy)", desc: "Sign in with your AGY account · zero API key needed" },
     { id: "opencode", title: "OpenCode", desc: "Pre-installed · 75+ providers or Ollama" },
     { id: "claude-code", title: "Claude Code CLI", desc: "Anthropic subscription or API key" },
     { id: "codex", title: "OpenAI Codex CLI", desc: "ChatGPT subscription or API key" },
     { id: "gemini", title: "Google Gemini CLI", desc: "Google account or Gemini API key" },
-    { id: "acp", title: "ACP Agent", desc: "Structured Agent Client Protocol" },
-    { id: "direct-llm", title: "Direct LLM", desc: "Zero external CLI required" }
+    { id: "direct-llm", title: "Direct LLM", desc: "Zero external CLI required (API key or Ollama)" }
   ];
 
   const templates = [

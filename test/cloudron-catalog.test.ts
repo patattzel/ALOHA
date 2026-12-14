@@ -12,10 +12,11 @@ import {
 } from "../scripts/cloudron-versions.mjs";
 
 const ROOT_DIR = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const PKG_VERSION: string = JSON.parse(readFileSync(join(ROOT_DIR, "package.json"), "utf8")).version;
 
 test("CloudronManifest.json passes community app verification", async () => {
   const result = await verifyProject({ rootDir: ROOT_DIR });
-  assert.equal(result.version, "0.1.0");
+  assert.equal(result.version, PKG_VERSION);
   const manifest = JSON.parse(readFileSync(join(ROOT_DIR, "CloudronManifest.json"), "utf8"));
   assert.equal(manifest.minBoxVersion, "10.0.0");
   assert.equal(manifest.httpPort, 3000);
@@ -39,16 +40,16 @@ test("buildCatalogEntry and mergeCatalog generate valid digest-pinned CloudronVe
 
   const catalog = mergeCatalog({ existingCatalog: undefined, version, entry, stable: true });
   validateCatalog(catalog);
-  assert.equal(catalog.versions["0.1.0"].manifest.dockerImage, digest);
-  assert.equal(catalog.versions["0.1.0"].manifest.packageUrl, `https://github.com/patattzel/ALOHA/tree/${sha}`);
-  assert.ok(!catalog.versions["0.1.0"].manifest.description.startsWith("file://"));
+  assert.equal(catalog.versions[PKG_VERSION].manifest.dockerImage, digest);
+  assert.equal(catalog.versions[PKG_VERSION].manifest.packageUrl, `https://github.com/patattzel/ALOHA/tree/${sha}`);
+  assert.ok(!catalog.versions[PKG_VERSION].manifest.description.startsWith("file://"));
 
   const dir = mkdtempSync(join(tmpdir(), "aloha-cat-"));
   try {
     const outPath = join(dir, "CloudronVersions.json");
     const { writeFileSync } = await import("node:fs");
     writeFileSync(outPath, JSON.stringify(catalog, null, 2), "utf8");
-    const verified = await verifyProject({ rootDir: ROOT_DIR, catalogPath: outPath, tag: "v0.1.0" });
+    const verified = await verifyProject({ rootDir: ROOT_DIR, catalogPath: outPath, tag: `v${PKG_VERSION}` });
     assert.equal(verified.catalogChecked, true);
   } finally {
     rmSync(dir, { recursive: true, force: true });

@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { AgentAdapterId, CliToolStatus } from "../../shared/types.js";
+import type { RuntimeBackend } from "../runtime/launcher.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -10,16 +11,25 @@ export interface CliToolDefinition {
   id: Exclude<AgentAdapterId, "acp" | "direct-llm" | "custom">;
   name: string;
   binaryName: string;
-  npmPackage: string;
+  npmPackage?: string;
+  installMethod: "agy-script" | "npm";
   supportsSubscriptionLogin: boolean;
 }
 
 export const CLI_DEFINITIONS: CliToolDefinition[] = [
   {
+    id: "antigravity",
+    name: "Google Antigravity CLI (agy)",
+    binaryName: "agy",
+    installMethod: "agy-script",
+    supportsSubscriptionLogin: true
+  },
+  {
     id: "opencode",
     name: "OpenCode",
     binaryName: "opencode",
     npmPackage: "opencode-ai",
+    installMethod: "npm",
     supportsSubscriptionLogin: true
   },
   {
@@ -27,6 +37,7 @@ export const CLI_DEFINITIONS: CliToolDefinition[] = [
     name: "Claude Code",
     binaryName: "claude",
     npmPackage: "@anthropic-ai/claude-code",
+    installMethod: "npm",
     supportsSubscriptionLogin: true
   },
   {
@@ -34,6 +45,7 @@ export const CLI_DEFINITIONS: CliToolDefinition[] = [
     name: "OpenAI Codex CLI",
     binaryName: "codex",
     npmPackage: "@openai/codex",
+    installMethod: "npm",
     supportsSubscriptionLogin: true
   },
   {
@@ -41,6 +53,7 @@ export const CLI_DEFINITIONS: CliToolDefinition[] = [
     name: "Google Gemini CLI",
     binaryName: "gemini",
     npmPackage: "@google/gemini-cli",
+    installMethod: "npm",
     supportsSubscriptionLogin: true
   }
 ];
@@ -84,9 +97,65 @@ export function listCliToolStatuses(toolsDir: string): CliToolStatus[] {
       installed: resolved.path !== null,
       path: resolved.path,
       source: resolved.source,
-      supportsSubscriptionLogin: def.supportsSubscriptionLogin
+      supportsSubscriptionLogin: def.supportsSubscriptionLogin,
+      installMethod: def.installMethod,
+      authStatus: "unknown"
     };
   });
+}
+
+export async function checkAgyAuthStatus(
+  toolsDir: string,
+  appRepoDir: string,
+  runtimeBackend: RuntimeBackend
+): Promise<{ installed: boolean; authenticated: boolean; version: string | null; detail: string }> {
+  const resolved = resolveCliBinary("antigravity", toolsDir);
+  if (!resolved.path) {
+    return { installed: false, authenticated: false, version: null, detail: "Antigravity CLI (agy) is not installed." };
+  }
+  const [statusRes, verRes] = await Promise.all([
+    runtimeBackend.runShortTask({
+      command: resolved.path,
+      args: ["login", "--status"],
+      cwd: appRepoDir,
+      env: { NO_COLOR: "1" },
+      timeoutMs: 12_000
+    }),
+    runtimeBackend.runShortTask({
+      command: resolved.path,
+      args: ["--version"],
+      cwd: appRepoDir,
+      env: { NO_COLOR: "1" },
+      timeoutMs: 8_000
+    })
+  ]);
+  const version = (verRes.stdout || verRes.stderr || "").trim().split(/\r?\n/)[0] || null;
+  const detail = (statusRes.stdout || statusRes.stderr || "").trim();
+  return {
+    installed: true,
+    authenticated: statusRes.exitCode === 0,
+    version,
+    detail: detail || (statusRes.exitCode === 0 ? "Signed in to Antigravity" : "Not signed in")
+  };
+}
+
+export async function logoutAgy(
+  toolsDir: string,
+  appRepoDir: string,
+  runtimeBackend: RuntimeBackend
+): Promise<{ ok: boolean; output: string }> {
+  const resolved = resolveCliBinary("antigravity", toolsDir);
+  if (!resolved.path) {
+    return { ok: false, output: "Antigravity CLI (agy) is not installed." };
+  }
+  const res = await runtimeBackend.runShortTask({
+    command: resolved.path,
+    args: ["logout"],
+    cwd: appRepoDir,
+    env: { NO_COLOR: "1" },
+    timeoutMs: 15_000
+  });
+  return { ok: res.exitCode === 0, output: (res.stdout + "\n" + res.stderr).trim() };
 }
 
 export async function installCliTool(
@@ -98,28 +167,64 @@ export async function installCliTool(
     throw new Error(`Unknown CLI tool: ${id}`);
   }
   mkdirSync(toolsDir, { recursive: true, mode: 0o755 });
-  await execFileAsync(
-    "npm",
-    ["install", "--ignore-scripts", "--prefix", toolsDir, "--no-audit", "--no-fund", def.npmPackage],
-    {
-      timeout: 180_000,
-      env: {
-        PATH: process.env.PATH || "/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin",
-        HOME: "/tmp",
-        TMPDIR: "/tmp",
-        NPM_CONFIG_CACHE: "/tmp/.npm"
-      }
-    }
-  );
-  // npm --prefix <dir> installs bins under <dir>/node_modules/.bin/ and when global under <dir>/bin/
-  const nmBin = join(toolsDir, "node_modules", ".bin", def.binaryName);
   const binDir = join(toolsDir, "bin");
   mkdirSync(binDir, { recursive: true, mode: 0o755 });
-  const targetBin = join(binDir, def.binaryName);
-  if (existsSync(nmBin) && !existsSync(targetBin)) {
-    const { symlinkSync } = await import("node:fs");
-    symlinkSync(nmBin, targetBin);
+
+  if (def.installMethod === "agy-script") {
+    const targetBin = join(binDir, "agy");
+    if (existsSync(targetBin)) {
+      rmSync(targetBin, { force: true });
+    }
+    const resp = await fetch("https://antigravity.google/cli/install.sh", {
+      redirect: "follow",
+      signal: AbortSignal.timeout(30_000)
+    });
+    if (!resp.ok) {
+      throw new Error(`Failed to download Antigravity CLI installer (HTTP ${resp.status})`);
+    }
+    const scriptBody = await resp.text();
+    const tmpScript = join("/tmp", `aloha-agy-install-${Date.now()}.sh`);
+    writeFileSync(tmpScript, scriptBody, { encoding: "utf8", mode: 0o700 });
+    try {
+      await execFileAsync("bash", [tmpScript, "--dir", binDir], {
+        timeout: 180_000,
+        env: {
+          PATH: process.env.PATH || "/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin",
+          HOME: "/tmp",
+          TMPDIR: "/tmp"
+        }
+      });
+    } finally {
+      rmSync(tmpScript, { force: true });
+    }
+    if (existsSync(targetBin)) {
+      chmodSync(targetBin, 0o755);
+    }
+  } else {
+    if (!def.npmPackage) {
+      throw new Error(`CLI tool ${id} is missing npmPackage definition`);
+    }
+    await execFileAsync(
+      "npm",
+      ["install", "--ignore-scripts", "--prefix", toolsDir, "--no-audit", "--no-fund", def.npmPackage],
+      {
+        timeout: 180_000,
+        env: {
+          PATH: process.env.PATH || "/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin",
+          HOME: "/tmp",
+          TMPDIR: "/tmp",
+          NPM_CONFIG_CACHE: "/tmp/.npm"
+        }
+      }
+    );
+    const nmBin = join(toolsDir, "node_modules", ".bin", def.binaryName);
+    const targetBin = join(binDir, def.binaryName);
+    if (existsSync(nmBin) && !existsSync(targetBin)) {
+      const { symlinkSync } = await import("node:fs");
+      symlinkSync(nmBin, targetBin);
+    }
   }
+
   const resolved = resolveCliBinary(id, toolsDir);
   return {
     id: def.id,
@@ -127,7 +232,9 @@ export async function installCliTool(
     installed: resolved.path !== null,
     path: resolved.path,
     source: resolved.source,
-    supportsSubscriptionLogin: def.supportsSubscriptionLogin
+    supportsSubscriptionLogin: def.supportsSubscriptionLogin,
+    installMethod: def.installMethod,
+    authStatus: "unknown"
   };
 }
 
@@ -140,6 +247,11 @@ export function buildCliInvocation(opts: {
   customCommand?: string;
 }): { command: string; args: string[] } {
   switch (opts.adapter) {
+    case "antigravity":
+      return {
+        command: opts.binaryPath,
+        args: ["-p", opts.prompt, "--output-format", "stream-json"]
+      };
     case "opencode": {
       const modelArg = opts.model.includes("/") ? opts.model : `${opts.provider}/${opts.model}`;
       return {

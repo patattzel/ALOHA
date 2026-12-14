@@ -10,11 +10,14 @@ CLOUDRON_UID=$(id -u cloudron)
 CLOUDRON_GID=$(id -g cloudron)
 APP_UID=$(id -u aloha-app)
 APP_GID=$(id -g aloha-app)
+AGENT_UID=$(id -u aloha-agent 2>/dev/null || echo "${APP_UID}")
+AGENT_GID=$(id -g aloha-agent 2>/dev/null || echo "${APP_GID}")
 
 # Persistent directory hierarchy & DAC boundaries on Cloudron /app/data
 install -d -m 0755 -o root -g root "${DATA_DIR}"
 install -d -m 0700 -o "${CLOUDRON_UID}" -g "${CLOUDRON_GID}" "${DATA_DIR}/studio" "${DATA_DIR}/studio/snapshots" "${DATA_DIR}/studio/app-repo.git"
 install -d -m 0755 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${DATA_DIR}/tools" "${DATA_DIR}/tools/bin"
+install -d -m 0700 -o "${AGENT_UID}" -g "${AGENT_GID}" "${DATA_DIR}/agent-home" "${DATA_DIR}/agent-home/.config" "${DATA_DIR}/agent-home/.local" "${DATA_DIR}/agent-home/.local/share"
 install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${DATA_DIR}/app" "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
 install -d -m 2750 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${DATA_DIR}/app/published"
 
@@ -28,6 +31,7 @@ fi
 
 chown -R "${CLOUDRON_UID}:${CLOUDRON_GID}" "${DATA_DIR}/studio"
 chown -R "${CLOUDRON_UID}:${APP_GID}" "${DATA_DIR}/tools" "${DATA_DIR}/app/published"
+chown -R "${AGENT_UID}:${AGENT_GID}" "${DATA_DIR}/agent-home"
 chown -R "${APP_UID}:${APP_GID}" "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
 chmod g+s "${DATA_DIR}/app" "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads" "${DATA_DIR}/app/published"
 chmod -R g+rwX "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
@@ -49,6 +53,7 @@ install -d -m 0755 -o root -g root "${RUN_DIR}"
 install -d -m 2750 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${RUN_DIR}/bridge"
 install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${RUN_DIR}/sockets" "${RUN_DIR}/nginx-preview" "${RUN_DIR}/nginx-live"
 install -d -m 0700 -o "${CLOUDRON_UID}" -g "${CLOUDRON_GID}" /tmp/node-compile-cache
+install -d -m 0700 -o "${AGENT_UID}" -g "${AGENT_GID}" /tmp/aloha-agent-cache
 
 export ALOHA_DATA_DIR="${DATA_DIR}"
 export ALOHA_RUN_DIR="${RUN_DIR}"
@@ -56,6 +61,9 @@ export ALOHA_LAUNCHER_SOCKET="${LAUNCHER_SOCK}"
 export ALOHA_CLOUDRON_GID="${CLOUDRON_GID}"
 export ALOHA_APP_UID="${APP_UID}"
 export ALOHA_APP_GID="${APP_GID}"
+export ALOHA_AGENT_UID="${AGENT_UID}"
+export ALOHA_AGENT_GID="${AGENT_GID}"
+export ALOHA_AGENT_HOME="${DATA_DIR}/agent-home"
 export NODE_COMPILE_CACHE="/tmp/node-compile-cache"
 
 # Start minimal privilege launcher daemon (Unix socket only, zero network sockets)
