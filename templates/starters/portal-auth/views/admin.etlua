@@ -1,0 +1,139 @@
+<div class="aloha-between" data-aloha="Admin Header">
+  <div>
+    <h1>Admin Console</h1>
+    <p class="aloha-muted">Manage team roles, publish announcements, and configure daily digest broadcasts.</p>
+  </div>
+  <form method="post" action="/admin/cron/sync" data-aloha="Sync Cron Form">
+    <input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />
+    <button type="submit" class="aloha-btn aloha-btn-ghost">Sync Daily Digest Schedule</button>
+  </form>
+</div>
+
+<% if success_msg and success_msg ~= "" then %>
+  <div class="aloha-alert aloha-alert-success" role="status"><%= success_msg %></div>
+<% end %>
+<% if error_msg and error_msg ~= "" then %>
+  <div class="aloha-alert aloha-alert-danger" role="alert"><%= error_msg %></div>
+<% end %>
+
+<section class="aloha-stat-grid" data-aloha="Admin Statistics">
+  <div class="aloha-stat">
+    <span class="aloha-stat-label">Registered Users</span>
+    <span class="aloha-stat-value"><%= totals and totals.users or 0 %></span>
+    <span class="aloha-stat-meta">Active &amp; SSO accounts</span>
+  </div>
+  <div class="aloha-stat">
+    <span class="aloha-stat-label">Total Projects</span>
+    <span class="aloha-stat-value"><%= totals and totals.projects or 0 %></span>
+    <span class="aloha-stat-meta">Across workspace</span>
+  </div>
+  <div class="aloha-stat">
+    <span class="aloha-stat-label">Open Tasks</span>
+    <span class="aloha-stat-value"><%= totals and totals.open_tasks or 0 %></span>
+    <span class="aloha-stat-meta">Included in 08:00 digest</span>
+  </div>
+</section>
+
+<div class="aloha-grid aloha-grid-2">
+  <section class="aloha-card" data-aloha="Announcement Composer">
+    <div class="aloha-card-header">
+      <h2 class="aloha-card-title">Publish Announcement</h2>
+    </div>
+    <form method="post" action="/admin/announcements" class="aloha-stack" data-aloha="Announcement Form">
+      <input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />
+      <div class="aloha-field">
+        <label for="ann-title">Headline</label>
+        <input id="ann-title" name="title" type="text" required maxlength="140" placeholder="e.g. Monthly Town Hall this Friday" />
+      </div>
+      <div class="aloha-field">
+        <label for="ann-body">Message</label>
+        <textarea id="ann-body" name="body" required placeholder="Write an update for your team or visitors..."></textarea>
+      </div>
+      <div class="aloha-field-inline">
+        <input id="ann-public" name="is_public" type="checkbox" value="1" checked />
+        <label for="ann-public">Show publicly on the home page</label>
+      </div>
+      <div class="aloha-field-inline">
+        <input id="ann-email" name="send_email" type="checkbox" value="1" />
+        <label for="ann-email">Also send email broadcast to all members</label>
+      </div>
+      <div>
+        <button type="submit" class="aloha-btn aloha-btn-primary">Publish Announcement</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="aloha-card" data-aloha="Recent Announcements Admin List">
+    <div class="aloha-card-header">
+      <h2 class="aloha-card-title">Announcements &amp; Inbound Mail</h2>
+    </div>
+    <% if announcements and #announcements > 0 then %>
+      <div class="aloha-stack aloha-stack-sm">
+        <% for _, ann in ipairs(announcements) do %>
+          <div class="aloha-message-box">
+            <div class="aloha-between">
+              <strong><%= ann.title %></strong>
+              <span class="aloha-row">
+                <span class="aloha-badge <%= ann.source == 'mail' and 'aloha-badge-accent' or 'aloha-badge-neutral' %>">
+                  <%= ann.source == "mail" and "Email" or "Admin" %>
+                </span>
+                <span class="aloha-badge <%= tonumber(ann.is_public) == 1 and 'aloha-badge-success' or 'aloha-badge-neutral' %>">
+                  <%= tonumber(ann.is_public) == 1 and "Public" or "Internal" %>
+                </span>
+              </span>
+            </div>
+            <p class="aloha-muted"><%= ann.body %></p>
+          </div>
+        <% end %>
+      </div>
+    <% else %>
+      <p class="aloha-muted">No announcements yet.</p>
+    <% end %>
+  </section>
+</div>
+
+<section class="aloha-card" data-aloha="Team Directory Card">
+  <div class="aloha-card-header">
+    <h2 class="aloha-card-title">Team Members &amp; Roles</h2>
+    <span class="aloha-badge aloha-badge-neutral"><%= users and #users or 0 %> total</span>
+  </div>
+  <div class="aloha-table-wrap" data-aloha="User Directory Table">
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Email</th>
+          <th>Role</th>
+          <th>Joined</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        <% for _, u in ipairs(users or {}) do %>
+          <tr>
+            <td><strong><%= u.display_name ~= "" and u.display_name or "Member" %></strong></td>
+            <td class="aloha-mono"><%= u.email %></td>
+            <td>
+              <span class="aloha-badge <%= u.role == 'admin' and 'aloha-badge-accent' or 'aloha-badge-neutral' %>">
+                <%= u.role %>
+              </span>
+            </td>
+            <td class="aloha-muted"><%= u.created_at and u.created_at:sub(1, 10) or "" %></td>
+            <td>
+              <form method="post" action="/admin/users/<%= u.id %>/role" class="aloha-row">
+                <input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />
+                <% if u.role == "admin" then %>
+                  <input type="hidden" name="role" value="member" />
+                  <button type="submit" class="aloha-btn aloha-btn-ghost aloha-btn-sm">Make Member</button>
+                <% else %>
+                  <input type="hidden" name="role" value="admin" />
+                  <button type="submit" class="aloha-btn aloha-btn-primary aloha-btn-sm">Promote to Admin</button>
+                <% end %>
+              </form>
+            </td>
+          </tr>
+        <% end %>
+      </tbody>
+    </table>
+  </div>
+</section>

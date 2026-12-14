@@ -1,0 +1,20 @@
+<% local p = project %>
+<article class="aloha-card" data-aloha="Project Card">
+  <div class="aloha-card-header">
+    <h3 class="aloha-card-title">
+      <a href="/projects/<%= p.id %>"><%= p.name %></a>
+    </h3>
+    <span class="aloha-badge <%= p.status == 'active' and 'aloha-badge-success' or 'aloha-badge-neutral' %>">
+      <%= p.status or "active" %>
+    </span>
+  </div>
+  <div class="aloha-card-body">
+    <p class="aloha-muted">
+      <%= (p.description and p.description ~= "") and p.description or "No description provided yet." %>
+    </p>
+  </div>
+  <div class="aloha-card-footer">
+    <span class="aloha-badge aloha-badge-accent"><%= p.open_tasks or 0 %> open · <%= p.total_tasks or 0 %> tasks</span>
+    <a href="/projects/<%= p.id %>" class="aloha-btn aloha-btn-ghost aloha-btn-sm">Open Project</a>
+  </div>
+</article>

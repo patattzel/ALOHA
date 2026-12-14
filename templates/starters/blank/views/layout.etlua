@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title><%= page_title and (page_title .. " · ") or "" %><%= site_name or "My ALOHA App" %></title>
+  <link rel="stylesheet" href="/static/css/theme.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+  <script src="/static/vendor/htmx.min.js" defer></script>
+  <script src="/static/vendor/alpine.min.js" defer></script>
+</head>
+<body hx-headers='{"X-CSRF-Token": "<%= csrf_token or "" %>"}'>
+  <header class="aloha-nav" data-aloha="Navigation Bar">
+    <div class="aloha-shell aloha-nav-inner">
+      <a href="/" class="aloha-brand" data-aloha="App Brand">
+        <span class="aloha-avatar" aria-hidden="true"><%= (site_name or "A"):sub(1, 1):upper() %></span>
+        <span><%= site_name or "My ALOHA App" %></span>
+      </a>
+      <nav class="aloha-nav-links" aria-label="Main navigation">
+        <a href="/" class="aloha-nav-active">Home</a>
+      </nav>
+    </div>
+  </header>
+
+  <main data-aloha="Main Content">
+    <div class="aloha-shell aloha-stack">
+      <% content_for("inner") %>
+    </div>
+  </main>
+
+  <footer data-aloha="Site Footer">
+    <div class="aloha-shell aloha-between">
+      <span><%= site_name or "My ALOHA App" %> · Built with ALOHA Studio</span>
+      <span>Zero-build OpenResty + Lapis + HTMX + Alpine.js</span>
+    </div>
+  </footer>
+</body>
+</html>

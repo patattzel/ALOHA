@@ -1,0 +1,59 @@
+<div class="aloha-between" data-aloha="Profile Header">
+  <div>
+    <h1>Your Profile</h1>
+    <p class="aloha-muted">Manage your display name and review your account details.</p>
+  </div>
+</div>
+
+<% if success_msg and success_msg ~= "" then %>
+  <div class="aloha-alert aloha-alert-success" role="status"><%= success_msg %></div>
+<% end %>
+<% if error_msg and error_msg ~= "" then %>
+  <div class="aloha-alert aloha-alert-danger" role="alert"><%= error_msg %></div>
+<% end %>
+
+<div class="aloha-grid aloha-grid-2">
+  <section class="aloha-card" data-aloha="Profile Edit Card">
+    <div class="aloha-card-header">
+      <h2 class="aloha-card-title">Display Settings</h2>
+      <span class="aloha-badge <%= current_user.role == 'admin' and 'aloha-badge-accent' or 'aloha-badge-neutral' %>">
+        <%= current_user.role %>
+      </span>
+    </div>
+    <form method="post" action="/profile" class="aloha-stack" data-aloha="Profile Update Form">
+      <input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />
+      <div class="aloha-field">
+        <label for="profile-display-name">Display name</label>
+        <input id="profile-display-name" name="display_name" type="text" required maxlength="100" value="<%= current_user.display_name or "" %>" />
+      </div>
+      <div class="aloha-field">
+        <label for="profile-email">Email address</label>
+        <input id="profile-email" type="email" value="<%= current_user.email or "" %>" disabled />
+        <span class="aloha-help">Signed in via <%= current_user.auth_source == "cloudron_sso" and "Cloudron SSO" or "Email & Password" %>.</span>
+      </div>
+      <div>
+        <button type="submit" class="aloha-btn aloha-btn-primary">Save Changes</button>
+      </div>
+    </form>
+  </section>
+
+  <section class="aloha-card" data-aloha="Account Security Card">
+    <div class="aloha-card-header">
+      <h2 class="aloha-card-title">Account &amp; Security</h2>
+    </div>
+    <div class="aloha-stack aloha-stack-sm">
+      <div class="aloha-list-row">
+        <span>Role</span>
+        <strong><%= current_user.role %></strong>
+      </div>
+      <div class="aloha-list-row">
+        <span>Member since</span>
+        <span class="aloha-mono"><%= current_user.created_at and current_user.created_at:sub(1, 10) or "Today" %></span>
+      </div>
+      <div class="aloha-list-row">
+        <span>Password reset</span>
+        <a href="/forgot-password" class="aloha-btn aloha-btn-ghost aloha-btn-sm">Reset via Email</a>
+      </div>
+    </div>
+  </section>
+</div>

@@ -1,0 +1,45 @@
+{
+  "name": "aloha-studio",
+  "version": "0.1.0",
+  "description": "ALOHA Studio for Cloudron 10+ — Build, host, and self-heal zero-build OpenResty/Lapis/HTMX/Alpine.js web apps with your favorite AI CLI",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/patattzel/ALOHA.git"
+  },
+  "homepage": "https://github.com/patattzel/ALOHA#readme",
+  "bugs": {
+    "url": "https://github.com/patattzel/ALOHA/issues"
+  },
+  "scripts": {
+    "dev:server": "tsx watch src/server/index.ts",
+    "dev:web": "vite --config vite.config.ts --host 127.0.0.1",
+    "build:web": "vite build --config vite.config.ts",
+    "build:server": "tsc -p tsconfig.server.json",
+    "build": "npm run build:web && npm run build:server",
+    "start": "node --no-warnings=ExperimentalWarning dist/server/index.js",
+    "start:launcher": "node --no-warnings=ExperimentalWarning dist/server/launcher-daemon.js",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --no-warnings=ExperimentalWarning --import tsx --test test/*.test.ts",
+    "cloudron:versions": "node scripts/cloudron-versions.mjs",
+    "cloudron:verify": "node scripts/cloudron-versions.mjs --verify",
+    "cloudron:changelog": "node scripts/cloudron-versions.mjs --changelog"
+  },
+  "dependencies": {
+    "express": "^5.1.0",
+    "jose": "^6.0.10",
+    "ws": "^8.18.1"
+  },
+  "devDependencies": {
+    "@types/express": "^5.0.1",
+    "@types/node": "^22.15.0",
+    "@types/ws": "^8.18.1",
+    "tsx": "^4.19.3",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5"
+  }
+}

@@ -1,0 +1,1238 @@
+import { existsSync, readFileSync } from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { join, resolve } from "node:path";
+import express from "express";
+import { WebSocket, WebSocketServer } from "ws";
+import {
+  normalizeThemeTokens,
+  parseThemeCss,
+  renderThemeCss
+} from "../shared/theme-presets.js";
+import type {
+  AgentConfig,
+  SiteConfig,
+  StudioBootstrapPayload,
+  ThemeTokens
+} from "../shared/types.js";
+import type { AgentOrchestrator } from "./agents/agent-orchestrator.js";
+import { installCliTool, listCliToolStatuses } from "./agents/cli-adapters.js";
+import type { BridgeServer } from "./bridges/bridge-server.js";
+import type { MailService } from "./bridges/mail-service.js";
+import { hashScryptPassword, type DataInspector } from "./data-inspector.js";
+import type { EventsDb } from "./db/events-db.js";
+import type { SelfHealService } from "./loops/self-heal.js";
+import type { RuntimeBackend } from "./runtime/launcher.js";
+import type { OpenRestyManager } from "./runtime/openresty-manager.js";
+import type { LlmProxyServer } from "./security/llm-proxy.js";
+import { validateSingleFileContent } from "./security/lua-gate.js";
+import { parseCookies, type StudioAuth, type StudioUser } from "./security/studio-auth.js";
+import {
+  exportEncryptedAiProfile,
+  importEncryptedAiProfile,
+  type SecretVault
+} from "./security/vault.js";
+import { LuaGateBlockedError, type TimeMachine } from "./versioning/time-machine.js";
+
+function sanitizeRelativePath(raw: unknown): string {
+  if (typeof raw !== "string") return "/";
+  if (/[\x00-\x1f\x7f]/.test(raw)) return "/";
+  return /^\/(?:[^/\\\x00-\x1f\x7f].*)?$/.test(raw) ? raw : "/";
+}
+
+export interface StudioServerOptions {
+  host?: string;
+  port?: number;
+  webDistDir: string;
+  toolsDir: string;
+  previewSocketPath: string;
+  eventsDb: EventsDb;
+  vault: SecretVault;
+  studioAuth: StudioAuth;
+  timeMachine: TimeMachine;
+  dataInspector: DataInspector;
+  orchestrator: AgentOrchestrator;
+  selfHeal: SelfHealService;
+  mailService: MailService;
+  bridgeServer: BridgeServer;
+  llmProxy: LlmProxyServer;
+  openresty: OpenRestyManager;
+  runtimeBackend: RuntimeBackend;
+  getSiteConfig: () => SiteConfig;
+  saveSiteConfig: (cfg: SiteConfig) => void;
+  onSyncRuntimeConfig: () => Promise<void>;
+  getLiveOriginUrl: () => string;
+  getStudioOriginUrl: () => string;
+  allowedStudioUsers?: string[];
+  allowedStudioGroups?: string[];
+  getOpenRestySocketsHealth: () => Promise<{ preview: boolean; live: boolean }>;
+}
+
+export class StudioServer {
+  private readonly app = express();
+  private server: http.Server | null = null;
+  private wss: WebSocketServer | null = null;
+  private readonly wsClients = new Set<WebSocket>();
+  private boundPort = 0;
+
+  constructor(private readonly options: StudioServerOptions) {
+    this.app.disable("x-powered-by");
+    this.app.use((_req, res, next) => {
+      res.setHeader("X-Frame-Options", "DENY");
+      res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Referrer-Policy", "no-referrer");
+      next();
+    });
+    this.app.use(express.json({ limit: "4mb" }));
+    this.setupRoutes();
+  }
+
+  getPort(): number {
+    return this.boundPort;
+  }
+
+  private isTrustedStudioOrigin(originHeader: string | undefined, req: http.IncomingMessage): boolean {
+    if (!originHeader) return false;
+    try {
+      const got = new URL(originHeader);
+      const expectedStudio = new URL(this.options.getStudioOriginUrl());
+      const normalizeHost = (h: string) => (h === "localhost" ? "127.0.0.1" : h.toLowerCase());
+      const matchesUrl = (expected: URL): boolean =>
+        got.protocol === expected.protocol &&
+        got.port === expected.port &&
+        normalizeHost(got.hostname) === normalizeHost(expected.hostname);
+
+      if (matchesUrl(expectedStudio)) return true;
+
+      if (typeof req.headers.host === "string" && req.headers.host.trim()) {
+        const hostProto = this.options.studioAuth.detectHttps(req) ? "https" : "http";
+        const hostUrl = new URL(`${hostProto}://${req.headers.host}`);
+        if (matchesUrl(hostUrl)) return true;
+      }
+    } catch {
+      return false;
+    }
+    return false;
+  }
+
+  private isStudioAuthorized(user: StudioUser, claimOwnerIfUnset = true): boolean {
+    if (user.authMode === "dev") {
+      return true;
+    }
+    const allowedUsers = this.options.allowedStudioUsers ?? [];
+    const allowedGroups = this.options.allowedStudioGroups ?? [];
+    if (allowedUsers.length > 0 || allowedGroups.length > 0) {
+      if (
+        allowedUsers.includes(user.id) ||
+        allowedUsers.includes(user.username) ||
+        (user.email ? allowedUsers.includes(user.email) : false)
+      ) {
+        return true;
+      }
+      const userGroups = user.groups ?? [];
+      return userGroups.some((g) => allowedGroups.includes(g));
+    }
+
+    let ownerSub = this.options.eventsDb.getSetting<string>("studio_owner_sub");
+    if (!ownerSub && claimOwnerIfUnset) {
+      this.options.eventsDb.setSetting("studio_owner_sub", user.id);
+      ownerSub = user.id;
+    }
+    if (ownerSub && user.id === ownerSub) {
+      return true;
+    }
+    const adminGroupMatch = (user.groups ?? []).some((g) =>
+      ["admin", "admins", "owners"].includes(g.toLowerCase())
+    );
+    return adminGroupMatch;
+  }
+
+  broadcast(event: Record<string, unknown>): void {
+    const data = JSON.stringify(event);
+    for (const client of this.wsClients) {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(data);
+      }
+    }
+  }
+
+  private readCurrentTheme(): ThemeTokens {
+    try {
+      const css = this.options.timeMachine.readRepoFile("static/css/theme.css");
+      return parseThemeCss(css);
+    } catch {
+      return normalizeThemeTokens({});
+    }
+  }
+
+  private async buildBootstrapPayload(user: StudioBootstrapPayload["user"]): Promise<StudioBootstrapPayload> {
+    const config = {
+      ...this.options.getSiteConfig(),
+      liveOriginUrl: this.options.getLiveOriginUrl(),
+      studioOriginUrl: this.options.getStudioOriginUrl()
+    };
+    const previewToken = await this.options.studioAuth.signPreviewToken({
+      sub: user.id,
+      mode: "preview",
+      commitSha: config.publishedCommitSha
+    });
+    const health = await this.options.selfHeal.getHealthStatus();
+    const budget = this.options.eventsDb.getBudgetSummary(config.dailyBudgetUsd);
+    const theme = this.readCurrentTheme();
+    const messages = this.options.eventsDb.listChatMessages(100);
+    const cards = this.options.eventsDb.listActivityCards(120);
+    const checkpoints = await this.options.timeMachine.listCheckpoints(
+      50,
+      config.publishedCommitSha,
+      config.lastGoodCommitSha
+    );
+    const secrets = this.options.vault.listSecrets();
+    const cliTools = listCliToolStatuses(this.options.toolsDir);
+
+    const liveUrl = config.liveOriginUrl.replace(/\/+$/, "");
+    const previewUrl = `${liveUrl}/?__aloha_preview_token=${encodeURIComponent(previewToken)}`;
+
+    return {
+      user,
+      config,
+      health,
+      budget,
+      theme,
+      messages,
+      cards,
+      checkpoints,
+      secrets,
+      cliTools,
+      previewUrl,
+      previewToken,
+      liveUrl
+    };
+  }
+
+  private setupRoutes(): void {
+    // 1. Cloudron / Docker healthcheck
+    this.app.get("/health", async (_req, res) => {
+      const launcherOk = await this.options.runtimeBackend.ping().catch(() => false);
+      const sockets = await this.options.getOpenRestySocketsHealth();
+      const allOk = launcherOk && sockets.preview && sockets.live;
+      res.status(allOk ? 200 : 503).json({
+        ok: allOk,
+        studio: true,
+        launcher: launcherOk,
+        openrestyPreview: sockets.preview,
+        openrestyLive: sockets.live,
+        version: "0.1.0"
+      });
+    });
+
+    // 2. Authentication routes (OIDC + Dev Fallback + Dual-Origin SSO Handoff)
+    this.app.get("/auth/login", async (req, res) => {
+      if (!this.options.studioAuth.isOidcConfigured()) {
+        res.redirect("/");
+        return;
+      }
+      try {
+        const origin = this.options.getStudioOriginUrl();
+        const safeReturnTo = sanitizeRelativePath(req.query.returnTo);
+        const { url, oidcStateCookie } = await this.options.studioAuth.createAuthorizationUrl({
+          redirectUri: `${origin}/auth/callback`,
+          returnTo: safeReturnTo
+        });
+        const isHttps = this.options.studioAuth.detectHttps(req);
+        res.append(
+          "Set-Cookie",
+          `aloha_oidc_state=${encodeURIComponent(oidcStateCookie)}; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=600${isHttps ? "; Secure" : ""}`
+        );
+        res.redirect(url);
+      } catch (err) {
+        res.status(500).send(err instanceof Error ? err.message : "OIDC init failed");
+      }
+    });
+
+    this.app.get("/auth/callback", async (req, res) => {
+      const code = typeof req.query.code === "string" ? req.query.code : "";
+      const state = typeof req.query.state === "string" ? req.query.state : "";
+      const cookies = parseCookies(req.headers.cookie);
+      const oidcStateCookie = cookies.aloha_oidc_state ?? "";
+      const isHttps = this.options.studioAuth.detectHttps(req);
+      res.append(
+        "Set-Cookie",
+        `aloha_oidc_state=; Path=/auth; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? "; Secure" : ""}`
+      );
+      try {
+        const result = await this.options.studioAuth.handleOidcCallback({
+          code,
+          state,
+          oidcStateCookie,
+          redirectUri: `${this.options.getStudioOriginUrl()}/auth/callback`
+        });
+        res.append(
+          "Set-Cookie",
+          this.options.studioAuth.buildSessionCookieHeader(result.sessionToken, { isHttps })
+        );
+        res.redirect(sanitizeRelativePath(result.returnTo));
+      } catch (err) {
+        res.status(401).send(err instanceof Error ? err.message : "OIDC authentication failed");
+      }
+    });
+
+    this.app.get("/auth/live-handoff", async (req, res) => {
+      const user = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie);
+      if (!user) {
+        if (this.options.studioAuth.isOidcConfigured()) {
+          res.redirect(`/auth/login?returnTo=${encodeURIComponent(sanitizeRelativePath(req.originalUrl))}`);
+        } else {
+          res.redirect("/");
+        }
+        return;
+      }
+
+      const config = this.options.getSiteConfig();
+      const isAdmin = this.isStudioAuthorized(user, false);
+      if (config.accessMode === "only_me" && !isAdmin) {
+        res.status(403).type("html").send(
+          `<!doctype html><html><body style="font-family:system-ui;padding:40px"><h2>Owner Access Only</h2><p>This site is restricted to the site owner.</p></body></html>`
+        );
+        return;
+      }
+
+      const handoffToken = await this.options.studioAuth.signVisitorToken(
+        {
+          accessMode: config.accessMode === "only_me" ? "only_me" : "cloudron_team",
+          purpose: "live_handoff",
+          ssoUser: {
+            id: user.id,
+            username: user.username,
+            name: user.name,
+            email: user.email,
+            role: isAdmin ? "admin" : "member"
+          }
+        },
+        60
+      );
+      const liveOrigin = this.options.getLiveOriginUrl().replace(/\/+$/, "");
+      const safeReturnTo = sanitizeRelativePath(req.query.returnTo);
+      res.redirect(
+        `${liveOrigin}/__aloha_access/sso?token=${encodeURIComponent(handoffToken)}&returnTo=${encodeURIComponent(safeReturnTo)}`
+      );
+    });
+
+    this.app.post("/auth/dev-login", async (req, res) => {
+      if (req.headers.origin && !this.isTrustedStudioOrigin(req.headers.origin, req)) {
+        res.status(403).json({ error: "Cross-origin login blocked" });
+        return;
+      }
+      try {
+        const { user, sessionToken } = await this.options.studioAuth.loginWithDevAuth({
+          username: typeof req.body?.username === "string" ? req.body.username : undefined,
+          password: typeof req.body?.password === "string" ? req.body.password : undefined
+        });
+        const isHttps = this.options.studioAuth.detectHttps(req);
+        res.append(
+          "Set-Cookie",
+          this.options.studioAuth.buildSessionCookieHeader(sessionToken, { isHttps })
+        );
+        res.json({ ok: true, user });
+      } catch (err) {
+        res.status(403).json({ error: err instanceof Error ? err.message : "Login failed" });
+      }
+    });
+
+    this.app.post("/auth/logout", (req, res) => {
+      if (req.headers.origin && !this.isTrustedStudioOrigin(req.headers.origin, req)) {
+        res.status(403).json({ error: "Cross-origin logout blocked" });
+        return;
+      }
+      const isHttps = this.options.studioAuth.detectHttps(req);
+      res.append("Set-Cookie", this.options.studioAuth.buildClearSessionCookieHeader(isHttps));
+      res.json({ ok: true });
+    });
+
+    // 3. Protect all /api/* endpoints behind authenticated, authorized Studio session + CSRF guards
+    this.app.use("/api", async (req, res, next) => {
+      const user = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie);
+      if (!user) {
+        res.status(401).json({
+          error: "Authentication required",
+          oidcEnabled: this.options.studioAuth.isOidcConfigured(),
+          devLoginEnabled: this.options.studioAuth.isDevAuthEnabled(),
+          authMode: this.options.studioAuth.getAuthMode(),
+          oidcLoginUrl: "/auth/login"
+        });
+        return;
+      }
+      if (!this.isStudioAuthorized(user)) {
+        res.status(403).json({ error: "Forbidden: Studio access is restricted to authorized owners/admins" });
+        return;
+      }
+
+      const method = req.method.toUpperCase();
+      if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
+        if (req.headers.origin && !this.isTrustedStudioOrigin(req.headers.origin, req)) {
+          res.status(403).json({ error: "Forbidden: Cross-origin mutating request blocked" });
+          return;
+        }
+        const hasStudioHeader = req.get("x-aloha-studio") === "1";
+        const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+        if (!hasStudioHeader && !contentType.includes("application/json")) {
+          res.status(403).json({ error: "CSRF check failed: JSON or X-Aloha-Studio header required" });
+          return;
+        }
+      }
+
+      (req as express.Request & { studioUser: StudioBootstrapPayload["user"] }).studioUser = user;
+      next();
+    });
+
+    const getReqUser = (req: express.Request): StudioBootstrapPayload["user"] =>
+      (req as express.Request & { studioUser: StudioBootstrapPayload["user"] }).studioUser;
+
+    // 4. Studio API endpoints
+    this.app.get("/api/bootstrap", async (req, res) => {
+      const payload = await this.buildBootstrapPayload(getReqUser(req));
+      res.json(payload);
+    });
+
+    this.app.post("/api/onboarding", async (req, res) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const cur = this.options.getSiteConfig();
+        const siteName =
+          typeof body.siteName === "string" && body.siteName.trim()
+            ? body.siteName.trim().slice(0, 80)
+            : cur.siteName;
+        const starterId =
+          typeof body.starterId === "string" && body.starterId.trim()
+            ? body.starterId.trim()
+            : cur.starterId || "portal-auth";
+        const accessMode =
+          body.accessMode === "only_me" ||
+          body.accessMode === "cloudron_team" ||
+          body.accessMode === "password" ||
+          body.accessMode === "public"
+            ? body.accessMode
+            : cur.accessMode;
+        const publishMode = accessMode === "only_me" ? "turbo" : "safe";
+        const mailEnabled = typeof body.mailEnabled === "boolean" ? body.mailEnabled : cur.mailEnabled;
+
+        if (typeof body.secretName === "string" && typeof body.apiKey === "string" && body.apiKey.trim()) {
+          this.options.vault.setSecret(body.secretName.trim(), body.apiKey.trim());
+        }
+
+        const nextAgentConfig: AgentConfig = {
+          ...cur.agentConfig,
+          ...(body.agentConfig && typeof body.agentConfig === "object"
+            ? (body.agentConfig as Partial<AgentConfig>)
+            : {})
+        };
+
+        const nextConfig: SiteConfig = {
+          ...cur,
+          siteName,
+          starterId,
+          accessMode,
+          publishMode,
+          mailEnabled,
+          onboarded: true,
+          agentConfig: nextAgentConfig
+        };
+
+        const cp = await this.options.timeMachine.initializeFromStarter({
+          starterId,
+          siteName,
+          theme: this.readCurrentTheme(),
+          safeMode: nextConfig.safeMode,
+          publishMode: nextConfig.publishMode
+        });
+
+        nextConfig.publishedCommitSha = cp.sha;
+        nextConfig.lastGoodCommitSha = cp.sha;
+        this.options.saveSiteConfig(nextConfig);
+        await this.options.onSyncRuntimeConfig();
+
+        const idea = typeof body.idea === "string" ? body.idea.trim() : "";
+        let runId: string | undefined;
+        if (idea.length > 0) {
+          const userMsg = this.options.eventsDb.addChatMessage({ role: "user", content: idea });
+          this.broadcast({ type: "chat", message: userMsg });
+          void this.options.orchestrator
+            .enqueueRun({ prompt: idea, trigger: "user-prompt" })
+            .then((outcome) => {
+              const aMsg = this.options.eventsDb.addChatMessage({
+                role: "assistant",
+                content: outcome.summary,
+                runId: outcome.runId,
+                costUsd: outcome.costUsd,
+                commitSha: outcome.checkpoint?.sha ?? null
+              });
+              this.broadcast({ type: "chat", message: aMsg });
+            });
+          runId = "queued";
+        }
+
+        const bootstrap = await this.buildBootstrapPayload(getReqUser(req));
+        this.broadcast({ type: "config", config: bootstrap.config });
+        this.broadcast({ type: "checkpoint", checkpoint: cp });
+        this.broadcast({ type: "preview_reload" });
+        res.json({ ok: true, runId, config: bootstrap.config, bootstrap });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/chat", async (req, res) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const messageText = typeof body.message === "string" ? body.message.trim() : "";
+        if (!messageText) {
+          res.status(400).json({ error: "Message is required" });
+          return;
+        }
+        const selectedElement =
+          body.selectedElement && typeof body.selectedElement === "object"
+            ? (body.selectedElement as StudioBootstrapPayload["messages"][0]["selectedElement"])
+            : null;
+
+        const userMessage = this.options.eventsDb.addChatMessage({
+          role: "user",
+          content: messageText,
+          selectedElement
+        });
+        this.broadcast({ type: "chat", message: userMessage });
+
+        const outcome = await this.options.orchestrator.enqueueRun({
+          prompt: messageText,
+          trigger: "user-prompt",
+          selectedElement
+        });
+
+        const assistantMessage = this.options.eventsDb.addChatMessage({
+          role: "assistant",
+          content: outcome.summary,
+          runId: outcome.runId,
+          costUsd: outcome.costUsd,
+          commitSha: outcome.checkpoint?.sha ?? null
+        });
+        this.broadcast({ type: "chat", message: assistantMessage });
+
+        const config = {
+          ...this.options.getSiteConfig(),
+          liveOriginUrl: this.options.getLiveOriginUrl(),
+          studioOriginUrl: this.options.getStudioOriginUrl()
+        };
+        const health = await this.options.selfHeal.getHealthStatus();
+        const budget = this.options.eventsDb.getBudgetSummary(config.dailyBudgetUsd);
+
+        res.status(outcome.ok ? 200 : 422).json({
+          ok: outcome.ok,
+          runId: outcome.runId,
+          userMessage,
+          assistantMessage,
+          checkpoint: outcome.checkpoint,
+          health,
+          budget,
+          config,
+          ...(outcome.errorMessage ? { error: outcome.errorMessage } : {})
+        });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/appearance", async (req, res) => {
+      try {
+        const raw = (req.body?.tokens ?? req.body ?? {}) as Partial<ThemeTokens>;
+        const theme = normalizeThemeTokens(raw);
+        const css = renderThemeCss(theme);
+        const config = this.options.getSiteConfig();
+
+        const checkpoint = await this.options.timeMachine.writeRepoFileChecked({
+          relPath: "static/css/theme.css",
+          content: css,
+          safeMode: config.safeMode,
+          publishMode: config.publishMode,
+          trigger: "appearance",
+          subject: `style: Apply "${theme.preset}" appearance (${theme.accent})`
+        });
+
+        if (config.publishMode === "turbo") {
+          config.publishedCommitSha = checkpoint.sha;
+          config.lastGoodCommitSha = checkpoint.sha;
+          this.options.saveSiteConfig(config);
+        }
+
+        const card = this.options.eventsDb.addActivityCard({
+          runId: checkpoint.shortSha,
+          kind: "checkpoint",
+          title: `Updated appearance (${theme.preset}) · $0.00`,
+          detail: `Saved to static/css/theme.css without an LLM call`
+        });
+        this.broadcast({ type: "card", card });
+        this.broadcast({ type: "theme", theme });
+        this.broadcast({ type: "checkpoint", checkpoint });
+        this.broadcast({ type: "preview_reload" });
+        const health = await this.options.selfHeal.getHealthStatus();
+        this.broadcast({ type: "health", health });
+
+        res.json({ ok: true, theme, checkpoint, config });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/publish", async (req, res) => {
+      try {
+        const config = this.options.getSiteConfig();
+        const reqSha = typeof req.body?.sha === "string" ? req.body.sha : undefined;
+        const publishedSha = await this.options.timeMachine.publishCommit(reqSha, config.safeMode);
+        config.publishedCommitSha = publishedSha;
+        config.lastGoodCommitSha = publishedSha;
+        this.options.saveSiteConfig(config);
+        this.options.eventsDb.resetTrippedCircuits();
+        await this.options.onSyncRuntimeConfig();
+
+        const card = this.options.eventsDb.addActivityCard({
+          runId: publishedSha.slice(0, 7),
+          kind: "checkpoint",
+          title: `Published version ${publishedSha.slice(0, 7)} live`,
+          detail: "Verified by syntax & security gate"
+        });
+        const health = await this.options.selfHeal.getHealthStatus();
+        const checkpoints = await this.options.timeMachine.listCheckpoints(
+          50,
+          config.publishedCommitSha,
+          config.lastGoodCommitSha
+        );
+        this.broadcast({ type: "card", card });
+        this.broadcast({ type: "config", config });
+        this.broadcast({ type: "health", health });
+        res.json({ ok: true, publishedCommitSha: publishedSha, config, health, checkpoints });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/restore", async (req, res) => {
+      try {
+        const sha = typeof req.body?.sha === "string" ? req.body.sha : "";
+        const mode = req.body?.mode === "code_and_data" ? "code_and_data" : "code_only";
+        if (!sha) {
+          res.status(400).json({ error: "sha is required" });
+          return;
+        }
+        const config = this.options.getSiteConfig();
+        const cp = await this.options.timeMachine.restoreCheckpoint({
+          sha,
+          mode,
+          safeMode: config.safeMode,
+          publishMode: config.publishMode,
+          forcePublish: config.publishMode === "turbo",
+          beforeDatabaseSwap: async () => {
+            await this.options.runtimeBackend.stopService("openresty-preview");
+            await this.options.runtimeBackend.stopService("openresty-live");
+          }
+        });
+
+        if (config.publishMode === "turbo") {
+          config.publishedCommitSha = cp.sha;
+          config.lastGoodCommitSha = cp.sha;
+          this.options.saveSiteConfig(config);
+        }
+        if (mode === "code_and_data") {
+          await this.options.onSyncRuntimeConfig();
+        }
+
+        const theme = this.readCurrentTheme();
+        const health = await this.options.selfHeal.getHealthStatus();
+        const checkpoints = await this.options.timeMachine.listCheckpoints(
+          50,
+          config.publishedCommitSha,
+          config.lastGoodCommitSha
+        );
+        this.broadcast({ type: "theme", theme });
+        this.broadcast({ type: "config", config });
+        this.broadcast({ type: "health", health });
+        this.broadcast({ type: "checkpoint", checkpoint: cp });
+        this.broadcast({ type: "preview_reload" });
+
+        res.json({ ok: true, sha: cp.sha, mode, config, health, theme, checkpoints });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    // 5. Data & Users Inspector
+    this.app.get("/api/data/tables", (_req, res) => {
+      try {
+        const tables = this.options.dataInspector.listTables();
+        res.json({ tables });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/data/tables/:table/rows", (req, res) => {
+      try {
+        const search = typeof req.query.search === "string" ? req.query.search : "";
+        const limit = typeof req.query.limit === "string" ? Number.parseInt(req.query.limit, 10) || 50 : 50;
+        const offset = typeof req.query.offset === "string" ? Number.parseInt(req.query.offset, 10) || 0 : 0;
+        const result = this.options.dataInspector.queryRows(req.params.table, search, limit, offset);
+        res.json(result);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/data/tables/:table/rows", (req, res) => {
+      try {
+        const values = (req.body?.values ?? req.body ?? {}) as Record<string, unknown>;
+        const row = this.options.dataInspector.insertRow(req.params.table, values);
+        res.json({ ok: true, row });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.patch("/api/data/tables/:table/rows", (req, res) => {
+      try {
+        const pkColumn = typeof req.body?.pkColumn === "string" ? req.body.pkColumn : undefined;
+        const pkValue = req.body?.pkValue;
+        const values = (req.body?.values ?? {}) as Record<string, unknown>;
+        if (pkValue === undefined) {
+          res.status(400).json({ error: "pkValue is required" });
+          return;
+        }
+        const row = this.options.dataInspector.updateRow(req.params.table, pkValue as string | number, values, pkColumn);
+        res.json({ ok: true, row });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.delete("/api/data/tables/:table/rows", (req, res) => {
+      try {
+        const pkColumn =
+          typeof req.body?.pkColumn === "string"
+            ? req.body.pkColumn
+            : typeof req.query.pkColumn === "string"
+              ? req.query.pkColumn
+              : undefined;
+        const pkValue = req.body?.pkValue ?? req.query.pkValue;
+        if (pkValue === undefined) {
+          res.status(400).json({ error: "pkValue is required" });
+          return;
+        }
+        this.options.dataInspector.deleteRow(req.params.table, pkValue as string | number, pkColumn);
+        res.json({ ok: true });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/data/tables/:table/csv", (req, res) => {
+      try {
+        const csv = this.options.dataInspector.exportCsv(req.params.table);
+        const safeName = req.params.table.replace(/[^a-zA-Z0-9_-]/g, "_");
+        res.setHeader("content-type", "text/csv; charset=utf-8");
+        res.setHeader("content-disposition", `attachment; filename="${safeName}.csv"`);
+        res.send(csv);
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/data/tables/:table/csv", (req, res) => {
+      try {
+        const csvText = typeof req.body?.csv === "string" ? req.body.csv : typeof req.body?.csvText === "string" ? req.body.csvText : "";
+        const result = this.options.dataInspector.importCsv(req.params.table, csvText);
+        res.json({ ok: true, ...result });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/data/users", (_req, res) => {
+      try {
+        const result = this.options.dataInspector.listAppUsers();
+        res.json(result);
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/data/users", (req, res) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const user = this.options.dataInspector.createAppUser({
+          email: String(body.email ?? ""),
+          displayName: String(body.display_name ?? body.displayName ?? ""),
+          password: String(body.password ?? ""),
+          role: body.role === "admin" ? "admin" : "member"
+        });
+        const list = this.options.dataInspector.listAppUsers();
+        res.json({ ok: true, user, users: list.users });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.patch("/api/data/users", (req, res) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const id = Number(body.id);
+        if (!Number.isFinite(id)) {
+          res.status(400).json({ error: "User id is required" });
+          return;
+        }
+        const user = this.options.dataInspector.updateAppUser(id, {
+          role: body.role === "admin" || body.role === "member" ? body.role : undefined,
+          disabled: typeof body.disabled === "number" ? body.disabled !== 0 : typeof body.disabled === "boolean" ? body.disabled : undefined,
+          displayName: typeof body.display_name === "string" ? body.display_name : undefined,
+          newPassword: typeof body.password === "string" ? body.password : undefined
+        });
+        const list = this.options.dataInspector.listAppUsers();
+        res.json({ ok: true, user, users: list.users });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.delete("/api/data/users", (req, res) => {
+      try {
+        const id = Number(req.body?.id ?? req.query.id);
+        if (!Number.isFinite(id)) {
+          res.status(400).json({ error: "User id is required" });
+          return;
+        }
+        this.options.dataInspector.deleteAppUser(id);
+        const list = this.options.dataInspector.listAppUsers();
+        res.json({ ok: true, users: list.users });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    // 6. Cloudron Mail Inspector & Testing
+    this.app.get("/api/mail", (_req, res) => {
+      const config = this.options.getSiteConfig();
+      res.json({
+        logs: this.options.eventsDb.listMailLogs(100),
+        mailEnabled: config.mailEnabled,
+        mailFrom: config.mailFrom,
+        mailTo: config.mailTo
+      });
+    });
+
+    this.app.post("/api/mail/test", async (req, res) => {
+      try {
+        const config = this.options.getSiteConfig();
+        const to =
+          typeof req.body?.to === "string" && req.body.to.trim()
+            ? req.body.to.trim()
+            : config.mailTo || config.mailFrom || "admin@localhost";
+        const subject =
+          typeof req.body?.subject === "string" && req.body.subject.trim()
+            ? req.body.subject.trim()
+            : `Test email from ${config.siteName}`;
+        const text =
+          typeof req.body?.text === "string" && req.body.text.trim()
+            ? req.body.text.trim()
+            : `Hello! This is a Cloudron sendmail connectivity test from ${config.siteName}.`;
+        const sendRes = await this.options.mailService.sendMail({ to, subject, text });
+        const logs = this.options.eventsDb.listMailLogs(100);
+        res.status(sendRes.ok ? 200 : 502).json({ ok: sendRes.ok, log: logs[0], logs });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/mail/simulate-inbound", async (req, res) => {
+      try {
+        const config = this.options.getSiteConfig();
+        const from = typeof req.body?.from === "string" ? req.body.from.trim() : "";
+        const subject = typeof req.body?.subject === "string" ? req.body.subject.trim() : "";
+        const text = typeof req.body?.text === "string" ? req.body.text : "";
+        const to = typeof req.body?.to === "string" && req.body.to.trim() ? req.body.to.trim() : config.mailTo;
+        if (!from || !subject) {
+          res.status(400).json({ error: "from and subject are required" });
+          return;
+        }
+        const dispatch = await this.options.mailService.dispatchInboundWebhook(
+          this.options.previewSocketPath,
+          { from, to, subject, text }
+        );
+        const logs = this.options.eventsDb.listMailLogs(100);
+        this.broadcast({ type: "preview_reload" });
+        res.status(dispatch.ok ? 200 : 502).json({
+          ok: dispatch.ok,
+          hookStatus: dispatch.statusCode,
+          log: logs[0],
+          logs,
+          ...(dispatch.errorMessage ? { error: dispatch.errorMessage } : {})
+        });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    // 7. Share, Settings, Vault, AI Profile, CLI Installer
+    this.app.post("/api/settings", async (req, res) => {
+      try {
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const cur = this.options.getSiteConfig();
+        const prevSafeMode = cur.safeMode;
+
+        const nextConfig: SiteConfig = {
+          ...cur,
+          ...(typeof body.siteName === "string" && body.siteName.trim()
+            ? { siteName: body.siteName.trim().slice(0, 80) }
+            : {}),
+          ...(body.accessMode === "only_me" ||
+          body.accessMode === "cloudron_team" ||
+          body.accessMode === "password" ||
+          body.accessMode === "public"
+            ? { accessMode: body.accessMode }
+            : {}),
+          ...(body.publishMode === "safe" || body.publishMode === "turbo"
+            ? { publishMode: body.publishMode }
+            : {}),
+          ...(typeof body.safeMode === "boolean" ? { safeMode: body.safeMode } : {}),
+          ...(typeof body.dailyBudgetUsd === "number" && body.dailyBudgetUsd >= 0
+            ? { dailyBudgetUsd: Math.round(body.dailyBudgetUsd * 100) / 100 }
+            : {}),
+          ...(typeof body.mailEnabled === "boolean" ? { mailEnabled: body.mailEnabled } : {}),
+          ...(typeof body.mailFrom === "string" ? { mailFrom: body.mailFrom.trim() } : {}),
+          ...(typeof body.mailTo === "string" ? { mailTo: body.mailTo.trim() } : {}),
+          ...(Array.isArray(body.allowedInternalHosts)
+            ? {
+                allowedInternalHosts: body.allowedInternalHosts
+                  .filter((x): x is string => typeof x === "string")
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+              }
+            : {}),
+          agentConfig: {
+            ...cur.agentConfig,
+            ...(body.agentConfig && typeof body.agentConfig === "object"
+              ? (body.agentConfig as Partial<AgentConfig>)
+              : {})
+          }
+        };
+
+        if (nextConfig.safeMode && nextConfig.agentConfig.customCommand?.trim()) {
+          res.status(400).json({ error: "Custom CLI commands cannot be enabled while Safe Mode is active." });
+          return;
+        }
+
+        if (typeof body.sitePassword === "string" && body.sitePassword.trim().length > 0) {
+          this.options.vault.setSecret("SITE_VISITOR_PASSWORD_HASH", hashScryptPassword(body.sitePassword));
+        }
+
+        this.options.saveSiteConfig(nextConfig);
+        if (prevSafeMode !== nextConfig.safeMode || nextConfig.publishMode === "turbo") {
+          await this.options.onSyncRuntimeConfig();
+        }
+        const health = await this.options.selfHeal.getHealthStatus();
+        const budget = this.options.eventsDb.getBudgetSummary(nextConfig.dailyBudgetUsd);
+        this.broadcast({ type: "config", config: nextConfig });
+        this.broadcast({ type: "budget", budget });
+        res.json({ ok: true, config: nextConfig, health, budget });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/secrets", (req, res) => {
+      try {
+        const name = typeof req.body?.name === "string" ? req.body.name.trim() : "";
+        const value = typeof req.body?.value === "string" ? req.body.value : "";
+        if (!name || !value) {
+          res.status(400).json({ error: "Secret name and value are required" });
+          return;
+        }
+        this.options.vault.setSecret(name, value);
+        res.json({ ok: true, secrets: this.options.vault.listSecrets() });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.delete("/api/secrets", (req, res) => {
+      try {
+        const name =
+          typeof req.body?.name === "string"
+            ? req.body.name
+            : typeof req.query.name === "string"
+              ? req.query.name
+              : "";
+        if (!name) {
+          res.status(400).json({ error: "Secret name is required" });
+          return;
+        }
+        this.options.vault.deleteSecret(name);
+        res.json({ ok: true, secrets: this.options.vault.listSecrets() });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/ai-profile/export", (req, res) => {
+      try {
+        const passphrase = typeof req.body?.passphrase === "string" ? req.body.passphrase : "";
+        const includeSecrets = req.body?.includeSecrets !== false;
+        const config = this.options.getSiteConfig();
+        const secrets = includeSecrets ? this.options.vault.getAllSecretsMap() : {};
+        delete secrets.SITE_VISITOR_PASSWORD_HASH;
+        const encryptedProfile = exportEncryptedAiProfile(passphrase, {
+          agentConfig: config.agentConfig,
+          dailyBudgetUsd: config.dailyBudgetUsd,
+          allowedInternalHosts: config.allowedInternalHosts,
+          secrets
+        });
+        res.json({ ok: true, encryptedProfile });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/ai-profile/import", (req, res) => {
+      try {
+        const passphrase = typeof req.body?.passphrase === "string" ? req.body.passphrase : "";
+        const bundle = typeof req.body?.encryptedProfile === "string" ? req.body.encryptedProfile : "";
+        const payload = importEncryptedAiProfile(passphrase, bundle);
+        const cur = this.options.getSiteConfig();
+        const { customCommand: _ignoredCustom, ...safeImportedAgent } = payload.agentConfig;
+        const nextConfig: SiteConfig = {
+          ...cur,
+          dailyBudgetUsd: payload.dailyBudgetUsd,
+          allowedInternalHosts: payload.allowedInternalHosts,
+          agentConfig: { ...cur.agentConfig, ...safeImportedAgent }
+        };
+        this.options.saveSiteConfig(nextConfig);
+
+        let importedSecretsCount = 0;
+        for (const [k, v] of Object.entries(payload.secrets)) {
+          this.options.vault.setSecret(k, v);
+          importedSecretsCount++;
+        }
+
+        this.broadcast({ type: "config", config: nextConfig });
+        res.json({
+          ok: true,
+          config: nextConfig,
+          secrets: this.options.vault.listSecrets(),
+          importedSecretsCount
+        });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/cli/install", async (req, res) => {
+      try {
+        const toolId = String(req.body?.toolId ?? req.body?.id ?? "");
+        if (toolId !== "opencode" && toolId !== "claude-code" && toolId !== "codex" && toolId !== "gemini") {
+          res.status(400).json({ error: `Unsupported CLI installer target: ${toolId}` });
+          return;
+        }
+        const tool = await installCliTool(toolId, this.options.toolsDir);
+        const cliTools = listCliToolStatuses(this.options.toolsDir);
+        res.json({ ok: true, tool, cliTools, message: `Installed ${tool.name} into studio tools.` });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    // 8. Expert Mode Files, Diffs, Self-Heal Drill & Standalone Export
+    this.app.get("/api/files", async (_req, res) => {
+      try {
+        const files = await this.options.timeMachine.listEditableFiles();
+        res.json({ files });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/files/content", (req, res) => {
+      try {
+        const relPath = typeof req.query.path === "string" ? req.query.path : "";
+        const content = this.options.timeMachine.readRepoFile(relPath);
+        res.json({ path: relPath, content });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.put("/api/files/content", async (req, res) => {
+      const relPath = typeof req.body?.path === "string" ? req.body.path : "";
+      const content = typeof req.body?.content === "string" ? req.body.content : "";
+      const config = this.options.getSiteConfig();
+
+      try {
+        const gate = await validateSingleFileContent(relPath, content, { safeMode: config.safeMode });
+        if (!gate.passed) {
+          res.status(422).json({
+            ok: false,
+            path: relPath,
+            gate,
+            error: gate.blocks.map((b) => `Line ${b.line ?? 1}: ${b.message}`).join("; ")
+          });
+          return;
+        }
+
+        const checkpoint = await this.options.timeMachine.writeRepoFileChecked({
+          relPath,
+          content,
+          safeMode: config.safeMode,
+          publishMode: config.publishMode
+        });
+
+        if (config.publishMode === "turbo") {
+          config.publishedCommitSha = checkpoint.sha;
+          config.lastGoodCommitSha = checkpoint.sha;
+          this.options.saveSiteConfig(config);
+        }
+
+        this.broadcast({ type: "checkpoint", checkpoint });
+        this.broadcast({ type: "preview_reload" });
+        res.json({ ok: true, path: relPath, gate, checkpoint });
+      } catch (err) {
+        if (err instanceof LuaGateBlockedError) {
+          res.status(422).json({ ok: false, path: relPath, gate: err.gate, error: err.message });
+          return;
+        }
+        res.status(400).json({ ok: false, path: relPath, error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/checkpoints/:sha/diff", async (req, res) => {
+      try {
+        const diff = await this.options.timeMachine.getCheckpointDiff(req.params.sha);
+        res.json({ sha: req.params.sha, diff });
+      } catch (err) {
+        res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/self-heal/drill", async (_req, res) => {
+      try {
+        const res1 = await this.options.selfHeal.reportError({
+          source: "drill",
+          route: "/__errortest/drill",
+          statusCode: 500,
+          errorClass: "DrillLuaException",
+          message: "Simulated runtime error to verify self-healing & circuit breaker",
+          allowErrorTest: true,
+          simulateHealFailure: true
+        });
+        res.json({
+          ok: true,
+          message: res1.circuitTripped
+            ? "Circuit breaker tripped and auto-rolled back to last healthy version."
+            : `Self-heal drill attempt ${res1.event.attemptCount}/3 recorded.`,
+          health: res1.health,
+          events: this.options.eventsDb.listErrorEvents(20),
+          cards: this.options.eventsDb.listActivityCards(30)
+        });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/export", async (_req, res) => {
+      try {
+        const config = this.options.getSiteConfig();
+        const tarGz = await this.options.timeMachine.exportStandaloneTarGz(config.siteName);
+        const slug = config.siteName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "aloha-app";
+        res.setHeader("content-type", "application/gzip");
+        res.setHeader("content-disposition", `attachment; filename="${slug}-aloha-export.tar.gz"`);
+        res.send(tarGz);
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    // 9. Serve compiled Vite frontend
+    const webDir = resolve(this.options.webDistDir);
+    if (existsSync(webDir)) {
+      this.app.use(express.static(webDir));
+      this.app.use((req, res, next) => {
+        if (req.method !== "GET" || req.path.startsWith("/api/") || req.path.startsWith("/auth/")) {
+          next();
+          return;
+        }
+        const indexHtml = join(webDir, "index.html");
+        if (existsSync(indexHtml)) {
+          res.type("html").send(readFileSync(indexHtml, "utf8"));
+          return;
+        }
+        next();
+      });
+    }
+  }
+
+  async start(): Promise<{ port: number }> {
+    if (this.server) return { port: this.boundPort };
+    const host = this.options.host ?? "0.0.0.0";
+    const port = this.options.port ?? 3000;
+
+    this.server = http.createServer(this.app);
+    this.wss = new WebSocketServer({ noServer: true });
+
+    this.server.on("upgrade", (req, socket, head) => {
+      const pathname = (req.url ?? "/").split("?")[0];
+      if (pathname !== "/ws") {
+        socket.destroy();
+        return;
+      }
+      if (!this.isTrustedStudioOrigin(req.headers.origin, req)) {
+        socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      void this.options.studioAuth
+        .authenticateCookieHeader(req.headers.cookie)
+        .then((user) => {
+          if (!user || !this.isStudioAuthorized(user, false) || !this.wss) {
+            socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+            socket.destroy();
+            return;
+          }
+          this.wss.handleUpgrade(req, socket, head, (ws) => {
+            this.wsClients.add(ws);
+            ws.on("close", () => this.wsClients.delete(ws));
+            ws.on("error", () => this.wsClients.delete(ws));
+          });
+        })
+        .catch(() => socket.destroy());
+    });
+
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      this.server!.once("error", rejectPromise);
+      this.server!.listen(port, host, () => resolvePromise());
+    });
+    const addr = this.server.address() as AddressInfo;
+    this.boundPort = addr.port;
+    return { port: this.boundPort };
+  }
+
+  async stop(): Promise<void> {
+    for (const client of this.wsClients) {
+      client.close();
+    }
+    this.wsClients.clear();
+    if (this.wss) {
+      await new Promise<void>((resolvePromise) => this.wss!.close(() => resolvePromise()));
+      this.wss = null;
+    }
+    if (this.server) {
+      const srv = this.server;
+      this.server = null;
+      this.boundPort = 0;
+      await new Promise<void>((resolvePromise, rejectPromise) => {
+        srv.close((err) => (err ? rejectPromise(err) : resolvePromise()));
+      });
+    }
+  }
+}

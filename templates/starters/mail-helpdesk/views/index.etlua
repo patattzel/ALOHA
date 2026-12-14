@@ -1,0 +1,56 @@
+<section class="aloha-hero" data-aloha="Support Hero">
+  <div class="aloha-row">
+    <span class="aloha-badge aloha-badge-accent">Email &amp; Web Helpdesk</span>
+    <span class="aloha-badge aloha-badge-neutral"><%= open_count or 0 %> open tickets in queue</span>
+  </div>
+  <h1>How can we help today?</h1>
+  <p class="aloha-hero-lead">
+    Send us a note below or email our support address directly. Every reply stays neatly threaded in one conversation.
+  </p>
+  <div class="aloha-row">
+    <% if current_user and current_user.role == "admin" then %>
+      <a href="/tickets" class="aloha-btn aloha-btn-primary">Open Agent Inbox</a>
+    <% elseif current_user then %>
+      <span class="aloha-badge aloha-badge-neutral">Signed in as <%= current_user.display_name ~= "" and current_user.display_name or current_user.email %></span>
+    <% else %>
+      <a href="/login" class="aloha-btn aloha-btn-ghost">Agent Sign In</a>
+    <% end %>
+  </div>
+</section>
+
+<% if alert_msg and alert_msg ~= "" then %>
+  <div class="aloha-alert <%= alert_kind == 'danger' and 'aloha-alert-danger' or 'aloha-alert-success' %>" role="alert">
+    <%= alert_msg %>
+  </div>
+<% end %>
+
+<section class="aloha-card" data-aloha="Support Request Card">
+  <div class="aloha-card-header">
+    <h2 class="aloha-card-title">Submit a Support Request</h2>
+    <span class="aloha-help">We reply straight to your email</span>
+  </div>
+  <form method="post" action="/submit" class="aloha-stack" data-aloha="Support Request Form">
+    <input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />
+    <div class="aloha-grid aloha-grid-2">
+      <div class="aloha-field">
+        <label for="support-name">Your name</label>
+        <input id="support-name" name="name" type="text" required value="<%= form_name or "" %>" placeholder="Jordan Lee" />
+      </div>
+      <div class="aloha-field">
+        <label for="support-email">Email address</label>
+        <input id="support-email" name="email" type="email" required value="<%= form_email or "" %>" placeholder="jordan@example.org" />
+      </div>
+    </div>
+    <div class="aloha-field">
+      <label for="support-subject">Subject</label>
+      <input id="support-subject" name="subject" type="text" required value="<%= form_subject or "" %>" placeholder="Brief summary of your question" />
+    </div>
+    <div class="aloha-field">
+      <label for="support-body">Details</label>
+      <textarea id="support-body" name="body" required placeholder="Tell us what happened or how we can help..."><%= form_body or "" %></textarea>
+    </div>
+    <div>
+      <button type="submit" class="aloha-btn aloha-btn-primary">Send Request</button>
+    </div>
+  </form>
+</section>

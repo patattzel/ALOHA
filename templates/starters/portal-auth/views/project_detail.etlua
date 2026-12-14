@@ -1,0 +1,62 @@
+<% if not project then %>
+  <section class="aloha-card aloha-auth-card" data-aloha="Project Access Denied">
+    <div class="aloha-stack">
+      <span class="aloha-badge aloha-badge-danger">HTTP 403</span>
+      <h1>Access denied</h1>
+      <p class="aloha-muted">You do not have permission to view this project.</p>
+      <a href="/projects" class="aloha-btn aloha-btn-primary">Back to Projects</a>
+    </div>
+  </section>
+<% else %>
+  <div class="aloha-between" data-aloha="Project Detail Header">
+    <div>
+      <p class="aloha-help"><a href="/projects">← Back to Projects</a></p>
+      <div class="aloha-row">
+        <h1><%= project.name %></h1>
+        <span class="aloha-badge <%= project.status == 'active' and 'aloha-badge-success' or 'aloha-badge-neutral' %>">
+          <%= project.status %>
+        </span>
+      </div>
+      <% if project.description and project.description ~= "" then %>
+        <p class="aloha-muted"><%= project.description %></p>
+      <% end %>
+    </div>
+    <span class="aloha-badge aloha-badge-accent"><%= project.open_tasks or 0 %> open · <%= project.total_tasks or 0 %> total</span>
+  </div>
+
+  <section class="aloha-card" data-aloha="Add Task Card">
+    <div id="task-feedback"></div>
+    <form
+      method="post"
+      action="/projects/<%= project.id %>/tasks"
+      hx-post="/projects/<%= project.id %>/tasks"
+      hx-target="#tasks-list"
+      hx-swap="afterbegin"
+      hx-on::after-request="if(event.detail.successful){ this.reset(); document.getElementById('task-feedback').innerHTML=''; const empty = document.getElementById('tasks-empty'); if(empty){ empty.remove(); } }"
+      class="aloha-row"
+      data-aloha="Add Task Form"
+    >
+      <input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />
+      <div class="aloha-field" style="flex: 1 1 18rem;">
+        <label for="new-task-title">Add a task</label>
+        <input id="new-task-title" name="title" type="text" required maxlength="200" placeholder="What needs to get done?" />
+      </div>
+      <div style="align-self: flex-end;">
+        <button type="submit" class="aloha-btn aloha-btn-primary">Add Task</button>
+      </div>
+    </form>
+  </section>
+
+  <section id="tasks-list" class="aloha-stack aloha-stack-sm" data-aloha="Task Checklist">
+    <% if tasks and #tasks > 0 then %>
+      <% for _, t in ipairs(tasks) do %>
+        <% render("views.partials.task_row", { task = t, csrf_token = csrf_token }) %>
+      <% end %>
+    <% else %>
+      <div id="tasks-empty" class="aloha-empty" data-aloha="Empty Tasks State">
+        <h3>No tasks yet</h3>
+        <p class="aloha-muted">Add the first task above to track progress on <%= project.name %>.</p>
+      </div>
+    <% end %>
+  </section>
+<% end %>

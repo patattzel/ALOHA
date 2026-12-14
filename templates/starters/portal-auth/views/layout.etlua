@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title><%= page_title and (page_title .. " · ") or "" %><%= site_name or "ALOHA Workspace" %></title>
+  <link rel="stylesheet" href="/static/css/theme.css" />
+  <link rel="stylesheet" href="/static/css/base.css" />
+  <link rel="stylesheet" href="/static/css/components.css" />
+  <script src="/static/vendor/htmx.min.js" defer></script>
+  <script src="/static/vendor/alpine.min.js" defer></script>
+</head>
+<body hx-headers='{"X-CSRF-Token": "<%= csrf_token or "" %>"}'>
+  <header class="aloha-nav" data-aloha="Navigation Bar">
+    <div class="aloha-shell aloha-nav-inner">
+      <a href="/" class="aloha-brand" data-aloha="Brand Logo">
+        <span class="aloha-avatar" aria-hidden="true"><%= (site_name or "A"):sub(1, 1):upper() %></span>
+        <span><%= site_name or "ALOHA Workspace" %></span>
+      </a>
+
+      <nav class="aloha-nav-links" aria-label="Primary navigation" data-aloha="Primary Links">
+        <% if current_user then %>
+          <a href="/dashboard" class="<%= current_path == '/dashboard' and 'aloha-nav-active' or '' %>">Dashboard</a>
+          <a href="/projects" class="<%= (current_path == '/projects' or (current_path and current_path:match('^/projects/'))) and 'aloha-nav-active' or '' %>">Projects</a>
+          <a href="/profile" class="<%= current_path == '/profile' and 'aloha-nav-active' or '' %>">Profile</a>
+          <% if current_user.role == "admin" then %>
+            <a href="/admin" class="<%= current_path == '/admin' and 'aloha-nav-active' or '' %>">Admin</a>
+          <% end %>
+          <form method="post" action="/logout" class="aloha-field-inline" data-aloha="Sign Out Form">
+            <input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />
+            <button type="submit" class="aloha-btn aloha-btn-ghost aloha-btn-sm">Sign Out</button>
+          </form>
+        <% else %>
+          <a href="/" class="<%= current_path == '/' and 'aloha-nav-active' or '' %>">Home</a>
+          <a href="/login" class="aloha-btn aloha-btn-ghost aloha-btn-sm">Sign In</a>
+          <a href="/register" class="aloha-btn aloha-btn-primary aloha-btn-sm">Create Account</a>
+        <% end %>
+      </nav>
+    </div>
+  </header>
+
+  <main data-aloha="Main Workspace">
+    <div class="aloha-shell aloha-stack">
+      <% content_for("inner") %>
+    </div>
+  </main>
+
+  <footer data-aloha="Site Footer">
+    <div class="aloha-shell aloha-between">
+      <span><%= site_name or "ALOHA Workspace" %> · Built with ALOHA Studio</span>
+      <% if current_user then %>
+        <span>Signed in as <strong><%= current_user.display_name ~= "" and current_user.display_name or current_user.email %></strong> (<%= current_user.role %>)</span>
+      <% else %>
+        <span><a href="/auth/magic">Magic Link Sign-In</a></span>
+      <% end %>
+    </div>
+  </footer>
+</body>
+</html>

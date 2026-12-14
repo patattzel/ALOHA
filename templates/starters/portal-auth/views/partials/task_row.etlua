@@ -1,0 +1,35 @@
+<% local t = task %>
+<% local token = csrf_token or "" %>
+<% local is_done = tonumber(t.done) == 1 %>
+<div id="task-row-<%= t.id %>" class="aloha-list-row" data-aloha="Task Row">
+  <div class="aloha-row">
+    <form
+      method="post"
+      action="/tasks/<%= t.id %>/toggle"
+      hx-post="/tasks/<%= t.id %>/toggle"
+      hx-target="#task-row-<%= t.id %>"
+      hx-swap="outerHTML"
+      class="aloha-field-inline"
+    >
+      <input type="hidden" name="_csrf" value="<%= token %>" />
+      <button
+        type="submit"
+        class="aloha-btn aloha-btn-sm <%= is_done and 'aloha-btn-primary' or 'aloha-btn-ghost' %>"
+        aria-label="<%= is_done and 'Mark task as open' or 'Mark task as done' %>"
+      >
+        <%= is_done and "Done" or "Open" %>
+      </button>
+    </form>
+    <span class="<%= is_done and 'aloha-task-done' or '' %>"><strong><%= t.title %></strong></span>
+  </div>
+  <button
+    type="button"
+    class="aloha-btn aloha-btn-ghost aloha-btn-sm"
+    hx-delete="/tasks/<%= t.id %>"
+    hx-target="#task-row-<%= t.id %>"
+    hx-swap="outerHTML"
+    hx-confirm="Delete this task?"
+  >
+    Delete
+  </button>
+</div>

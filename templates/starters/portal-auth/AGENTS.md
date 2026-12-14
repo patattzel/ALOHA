@@ -1,0 +1,74 @@
+# ALOHA App Agent Guide (`portal-auth`)
+
+You are modifying a live **ALOHA Stack** web application (**A**gents, **L**apis/Lua, **O**penResty, **H**TMX, **A**lpine.js) hosted inside **ALOHA Studio** on Cloudron.
+Every saved `.lua`, `.etlua`, or `static/` file is served immediately (`code_cache = "off"`) after passing the pre-serve Lua syntax & security gate.
+
+---
+
+## 1. Architecture & File Map
+
+- `config.lua` — Lapis 1.20 configuration (`ALOHA_DB_PATH` SQLite WAL default, or `CLOUDRON_POSTGRESQL_URL` PostgreSQL, `ALOHA_SESSION_SECRET`, `code_cache = "off"`).
+- `app.lua` — Plain Lua Lapis application (`lapis.Application()`), database schema initialization (`ensure_app_schema`), routes, JSON webhooks (`/_hooks/mail`, `/_cron/daily-digest`), and `aloha.*` SDK wiring.
+- `views/layout.etlua` — Shared HTML shell loading `/static/css/{theme,base,components}.css` and `/static/vendor/{htmx,alpine}.min.js`.
+- `views/*.etlua` & `views/partials/*.etlua` — Escaped `.etlua` templates and HTMX fragments.
+- `static/css/theme.css` — ALOHA UI Kit color/radius/density tokens (the **only** file allowed to contain `#hex` colors).
+- `static/css/base.css` & `static/css/components.css` — Shared UI Kit styles using `var(--aloha-*)` custom properties.
+
+---
+
+## 2. Strict Safe Mode & Lapis 1.20 Rules
+
+1. **Plain Lua ONLY (no MoonScript):** Use `local lapis = require("lapis")` and `app:get(...)`, `app:post(...)`, `app:delete(...)`, `app:put(...)`. Wrap JSON webhook handlers with `require("lapis.application").json_params(fn)`.
+2. **Forbidden Primitives in Safe Mode:** NEVER use `ffi`, `os.execute`, `io.popen`, `package.loadlib`, or `debug.*`.
+3. **Parameterized SQL ONLY:** Always pass `?` placeholders to `aloha.db.query("SELECT ... WHERE id = ?", id)`. NEVER concatenate variables or strings with `..` inside SQL queries!
+4. **Separate SQL Statements on SQLite:** Run one SQL statement per `aloha.db.query(...)` call (`lsqlite3` executes one statement per call).
+5. **Template Escaping:** ALWAYS use `<%= ... %>` for escaped output and `<% ... %>` for control flow / partials (`<% content_for("inner") %>` in `views/layout.etlua`). **NEVER** use `<%- ... %>` unescaped output tags.
+6. **Zero External CDNs:** Only reference `/static/vendor/*` and `/static/css/*`. Never add external `https://` script or stylesheet links.
+7. **Zero Hardcoded Colors:** Never put `#hex` or `rgb(...)` colors inside `.lua`, `.etlua`, `base.css`, or `components.css`. Always use `var(--aloha-*)` CSS custom properties or UI Kit classes (`.aloha-card`, `.aloha-btn`, `.aloha-btn-primary`, `.aloha-badge`, `.aloha-alert`, etc.).
+8. **Click-to-Edit & Accessibility:** Include descriptive `data-aloha="..."` attributes on structural sections/cards/forms and `<label for="...">` on every form input.
+
+---
+
+## 3. ALOHA Platform SDK (`require("aloha")`)
+
+### Database (`aloha.db`)
+- `aloha.db.setup()` — Configures SQLite (`PRAGMA busy_timeout = 5000`, `PRAGMA foreign_keys = ON`, WAL mode) or Cloudron PostgreSQL (`CLOUDRON_POSTGRESQL_URL`).
+- `aloha.db.query(sql, ...)` / `aloha.db.select(fragment, ...)` — Parameterized queries.
+- `aloha.db.select_one(sql, ...)` / `aloha.db.scalar(sql, ...)` — Single row / single value helpers.
+- `aloha.db.insert(table, values, "id")` / `aloha.db.update(table, values, cond)` / `aloha.db.delete(table, cond)`.
+- `aloha.db.transaction(fn)` — Safe transaction (with nested savepoints).
+- `aloha.db.paginate(sql, params, page, per_page)` — Returns `{ items, page, per_page, total, total_pages, has_prev, has_next }`.
+
+### Authentication, RBAC & CSRF (`aloha.auth`)
+- `aloha.auth.ensure_schema()` — Idempotently creates `_aloha_users`, `_aloha_sessions`, `_aloha_auth_tokens`.
+- `aloha.auth.install(app, opts)` — Reads Cloudron SSO headers (`X-Aloha-Cloudron-*`) or `aloha_app_sid` cookie (SHA-256 hashed in DB), sets `self.current_user` and `self.csrf_token`, and enforces signed CSRF validation on all non-hook `POST`/`PUT`/`PATCH`/`DELETE` requests.
+- `aloha.auth.mount_routes(app, opts)` — Mounts `/login`, `/register` (first user becomes `"admin"`), `/logout`, `/forgot-password`, `/reset-password`, and `/auth/magic`.
+- `aloha.auth.require_login(self)` — Redirects unauthenticated visitors to `/login` (or sends `HX-Redirect` for HTMX).
+- `aloha.auth.require_role(self, "admin")` — Enforces RBAC role and returns styled `403 Forbidden` if unauthorized.
+- Every HTML form MUST include `<input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />`, and `<body>` includes `hx-headers='{"X-CSRF-Token": "<%= csrf_token or "" %>"}'`.
+
+### Email (`aloha.mail`)
+- `aloha.mail.send({ to, subject, text, html })` — Sends email via Cloudron `sendmail` bridge (never touch SMTP credentials directly).
+- `aloha.mail.verify_hook(self)` — Verifies `X-Aloha-Bridge-Token` on `POST /_hooks/mail`.
+
+### Outbound HTTP (`aloha.http`)
+- `aloha.http.request({ url, method, headers, body, json })` (plus `.get`, `.post`, `.put`, `.delete`) — Routes safely through Studio's SSRF-filtering proxy.
+
+### Scheduled Jobs (`aloha.cron`)
+- `aloha.cron.register(name, schedule, path)` — Registers a cron trigger with Studio scheduler (call in request/timer context, never at `init_by_lua` top level).
+- `aloha.cron.verify_request(self)` — Verifies `POST /_cron/*` calls using `X-Aloha-Bridge-Token`.
+
+### File Uploads (`aloha.storage`)
+- `aloha.storage.save_upload(upload_table)` — Sanitizes filenames and stores files safely under `ALOHA_UPLOADS_DIR`.
+
+### Errors & Health Probes (`aloha.errors`)
+- `aloha.errors.install(app)` — Emits privacy-safe single-line `APP_ERROR <json>` logs (zero cookies/headers/params), returns styled 500 HTML/HTMX/JSON responses, and mounts loopback/token-only `/__errortest/lua` and `/__errortest/db`.
+
+---
+
+## 4. Verification Checklist Before Finishing
+
+1. Run `luajit -bl <file> /dev/null` on every edited `.lua` file.
+2. Verify `.etlua` views contain zero `<%-` tags and zero external CDNs.
+3. Verify forms include `_csrf` hidden inputs and `<label for="...">`.
+4. Exercise routes with `lapis simulate` or HTTP requests and confirm `/health` returns `200` and zero new `APP_ERROR` entries appear.

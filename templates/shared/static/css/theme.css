@@ -1,0 +1,40 @@
+/* ALOHA UI Kit Tokens (auto-managed by Studio Appearance or editable manually) */
+/* aloha-preset: clean; aloha-mode: light; */
+:root {
+  color-scheme: light;
+  --aloha-bg: #f8fafc;
+  --aloha-surface: #ffffff;
+  --aloha-surface-alt: #f1f5f9;
+  --aloha-text: #0f172a;
+  --aloha-text-muted: #475569;
+  --aloha-border: #e2e8f0;
+  --aloha-accent: #0f766e;
+  --aloha-accent-contrast: #ffffff;
+  --aloha-accent-soft: rgba(15, 118, 110, 0.11);
+  --aloha-success: #15803d;
+  --aloha-warning: #b45309;
+  --aloha-danger: #b91c1c;
+  --aloha-radius: 10px;
+  --aloha-density: 1;
+  --aloha-space-unit: calc(0.25rem * var(--aloha-density));
+  --aloha-font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --aloha-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --aloha-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px rgba(15, 23, 42, 0.06);
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --aloha-bg: #0f1419;
+  --aloha-surface: #171f26;
+  --aloha-surface-alt: #1e2936;
+  --aloha-text: #f1f5f9;
+  --aloha-text-muted: #94a3b8;
+  --aloha-border: #26323d;
+  --aloha-accent: #14b8a6;
+  --aloha-accent-contrast: #042f2e;
+  --aloha-accent-soft: rgba(20, 184, 166, 0.18);
+  --aloha-success: #34d399;
+  --aloha-warning: #fbbf24;
+  --aloha-danger: #f87171;
+  --aloha-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px rgba(0, 0, 0, 0.28);
+}

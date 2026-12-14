@@ -1,0 +1,685 @@
+import crypto from "node:crypto";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { promisify } from "node:util";
+import express from "express";
+import type { SiteConfig } from "../shared/types.js";
+import type { SelfHealService } from "./loops/self-heal.js";
+import { parseCookies, type StudioAuth } from "./security/studio-auth.js";
+import type { SecretVault } from "./security/vault.js";
+
+const scryptAsync = promisify(
+  (
+    password: crypto.BinaryLike,
+    salt: crypto.BinaryLike,
+    keylen: number,
+    options: crypto.ScryptOptions,
+    cb: (err: Error | null, derivedKey: Buffer) => void
+  ) => {
+    crypto.scrypt(password, salt, keylen, options, cb);
+  }
+);
+
+async function verifyScryptPassword(password: string, storedHash: string): Promise<boolean> {
+  const parts = storedHash.split("$");
+  if (parts.length !== 6 || parts[0] !== "scrypt") return false;
+  const N = Number.parseInt(parts[1], 10);
+  const r = Number.parseInt(parts[2], 10);
+  const p = Number.parseInt(parts[3], 10);
+  const salt = Buffer.from(parts[4], "hex");
+  const expected = Buffer.from(parts[5], "hex");
+  if (!salt.length || !expected.length) return false;
+  const derived = await scryptAsync(password, salt, expected.length, { N, r, p, maxmem: 128 * 1024 * 1024 });
+  return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+}
+
+function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boolean): string {
+  const safeStudioOrigin = JSON.stringify(studioOrigin);
+  return `
+<script data-aloha-runtime>
+(function() {
+  var STUDIO_ORIGIN = ${safeStudioOrigin};
+  var PREVIEW_MODE = ${previewAuthorized ? "true" : "false"};
+  var lastErrAt = 0;
+
+  function isTrustedStudioOrigin(origin) {
+    if (!origin) return false;
+    if (origin === STUDIO_ORIGIN) return true;
+    try {
+      var exp = new URL(STUDIO_ORIGIN);
+      var got = new URL(origin);
+      if ((exp.hostname === "127.0.0.1" || exp.hostname === "localhost") &&
+          (got.hostname === "127.0.0.1" || got.hostname === "localhost") &&
+          exp.port === got.port) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function reportClientError(errorClass, message, status) {
+    var now = Date.now();
+    if (now - lastErrAt < 2000) return;
+    lastErrAt = now;
+    try {
+      fetch("/__errors", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          route: window.location.pathname || "/",
+          status: status || 500,
+          errorClass: String(errorClass || "BrowserError").slice(0, 80),
+          message: String(message || "Unknown client error").slice(0, 300)
+        })
+      }).catch(function(){});
+    } catch (_) {}
+  }
+
+  window.addEventListener("error", function(ev) {
+    reportClientError("WindowError", ev && ev.message ? ev.message : "Script error", 500);
+  });
+  window.addEventListener("unhandledrejection", function(ev) {
+    var reason = ev && ev.reason ? (ev.reason.message || String(ev.reason)) : "Unhandled promise rejection";
+    reportClientError("UnhandledRejection", reason, 500);
+  });
+  document.addEventListener("htmx:responseError", function(ev) {
+    var xhr = ev && ev.detail && ev.detail.xhr;
+    var status = xhr ? xhr.status : 500;
+    if (status >= 500) {
+      reportClientError("HtmxResponseError", "HTMX request failed with status " + status, status);
+    }
+  });
+
+  if (!PREVIEW_MODE) return;
+
+  var pickerEnabled = false;
+  var highlightEl = null;
+  var labelEl = null;
+
+  function ensureOverlay() {
+    if (highlightEl) return;
+    highlightEl = document.createElement("div");
+    highlightEl.setAttribute("data-aloha-overlay", "1");
+    highlightEl.style.cssText = "position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #0f766e;background:rgba(15,118,110,0.08);border-radius:6px;transition:all 60ms ease;display:none;";
+    labelEl = document.createElement("div");
+    labelEl.style.cssText = "position:absolute;top:-24px;left:0;background:#0f766e;color:#fff;font:600 11px/1.2 system-ui,sans-serif;padding:3px 7px;border-radius:4px;white-space:nowrap;";
+    highlightEl.appendChild(labelEl);
+    document.body.appendChild(highlightEl);
+  }
+
+  function buildSelector(el) {
+    if (!el || el.nodeType !== 1) return "body";
+    if (el.id) return "#" + el.id;
+    var parts = [];
+    var cur = el;
+    while (cur && cur.nodeType === 1 && cur.tagName.toLowerCase() !== "body" && parts.length < 4) {
+      var seg = cur.tagName.toLowerCase();
+      if (cur.getAttribute("data-aloha")) {
+        seg += '[data-aloha="' + cur.getAttribute("data-aloha").replace(/"/g, "") + '"]';
+        parts.unshift(seg);
+        break;
+      }
+      if (cur.classList && cur.classList.length > 0) {
+        seg += "." + Array.prototype.slice.call(cur.classList, 0, 2).join(".");
+      }
+      parts.unshift(seg);
+      cur = cur.parentElement;
+    }
+    return parts.join(" > ") || el.tagName.toLowerCase();
+  }
+
+  document.addEventListener("mousemove", function(ev) {
+    if (!pickerEnabled) return;
+    var target = ev.target && ev.target.closest ? ev.target.closest("[data-aloha], section, article, form, nav, header, main, table, button, a") : ev.target;
+    if (!target || target === document.body || target.hasAttribute("data-aloha-overlay")) return;
+    ensureOverlay();
+    var rect = target.getBoundingClientRect();
+    highlightEl.style.display = "block";
+    highlightEl.style.top = rect.top + "px";
+    highlightEl.style.left = rect.left + "px";
+    highlightEl.style.width = rect.width + "px";
+    highlightEl.style.height = rect.height + "px";
+    labelEl.textContent = target.getAttribute("data-aloha") || target.tagName.toLowerCase();
+  }, true);
+
+  document.addEventListener("click", function(ev) {
+    if (!pickerEnabled) return;
+    var target = ev.target && ev.target.closest ? ev.target.closest("[data-aloha], section, article, form, nav, header, main, table, button, a") : ev.target;
+    if (!target || target === document.body || target.hasAttribute("data-aloha-overlay")) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    pickerEnabled = false;
+    if (highlightEl) highlightEl.style.display = "none";
+    document.body.style.cursor = "";
+    var label = target.getAttribute("data-aloha") || target.tagName.toLowerCase();
+    var payload = {
+      type: "aloha:element-selected",
+      element: {
+        label: label,
+        selector: buildSelector(target),
+        route: window.location.pathname || "/",
+        tagName: target.tagName.toLowerCase(),
+        textSnippet: (target.textContent || "").replace(/\\s+/g, " ").trim().slice(0, 140),
+        htmlSnippet: (target.outerHTML || "").slice(0, 420)
+      }
+    };
+    if (window.parent && window.parent !== window) {
+      window.parent.postMessage(payload, isTrustedStudioOrigin(document.referrer ? new URL(document.referrer).origin : "") ? new URL(document.referrer).origin : STUDIO_ORIGIN);
+    }
+  }, true);
+
+  if (window.parent && window.parent !== window) {
+    try {
+      var refOrigin = document.referrer ? new URL(document.referrer).origin : "";
+      if (isTrustedStudioOrigin(refOrigin)) {
+        window.parent.postMessage({ type: "aloha:route-changed", route: window.location.pathname + window.location.search }, refOrigin);
+      }
+    } catch (_) {}
+  }
+
+  window.addEventListener("message", function(ev) {
+    if (!isTrustedStudioOrigin(ev.origin)) return;
+    var data = ev.data || {};
+    if (data.type === "aloha:toggle-picker") {
+      pickerEnabled = Boolean(data.enabled);
+      document.body.style.cursor = pickerEnabled ? "crosshair" : "";
+      if (!pickerEnabled && highlightEl) highlightEl.style.display = "none";
+    } else if ((data.type === "aloha:preview-theme" || data.type === "aloha:preview-theme-css") && typeof data.css === "string") {
+      var styleEl = document.getElementById("aloha-live-theme-override");
+      if (!styleEl) {
+        styleEl = document.createElement("style");
+        styleEl.id = "aloha-live-theme-override";
+        document.head.appendChild(styleEl);
+      }
+      styleEl.textContent = data.css;
+    }
+  });
+})();
+</script>`;
+}
+
+function renderPasswordGateHtml(errorMsg?: string): string {
+  const errHtml = errorMsg
+    ? `<p style="color:#b91c1c;background:#fef2f2;border:1px solid #fecaca;padding:10px 12px;border-radius:8px;font-size:14px;">${errorMsg.replace(/[<>&"]/g, "")}</p>`
+    : "";
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Site Protected — Enter Password</title>
+  <style>
+    body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:#f8fafc; color:#0f172a; display:grid; place-items:center; min-height:100vh; padding:24px; }
+    .card { width:100%; max-width:380px; background:#fff; border:1px solid #e2e8f0; border-radius:12px; padding:28px; box-shadow:0 8px 24px rgba(15,23,42,0.06); }
+    h1 { margin:0 0 8px; font-size:20px; }
+    p { margin:0 0 18px; color:#475569; font-size:14px; line-height:1.5; }
+    input { width:100%; box-sizing:border-box; padding:10px 12px; border:1px solid #cbd5e1; border-radius:8px; font-size:15px; margin-bottom:12px; }
+    button { width:100%; padding:10px 14px; border:0; border-radius:8px; background:#0f766e; color:#fff; font-weight:600; font-size:15px; cursor:pointer; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Visitor Access Required</h1>
+    <p>This site is password-protected by its owner.</p>
+    ${errHtml}
+    <form method="post" action="/__aloha_access/unlock">
+      <input type="password" name="password" placeholder="Enter site password" required autofocus>
+      <button type="submit">Unlock Site</button>
+    </form>
+  </div>
+</body>
+</html>`;
+}
+
+export interface AppRouterOptions {
+  host?: string;
+  port?: number;
+  previewSocketPath: string;
+  liveSocketPath: string;
+  studioAuth: StudioAuth;
+  vault: SecretVault;
+  selfHeal: SelfHealService;
+  getSiteConfig: () => SiteConfig;
+}
+
+function computePasswordVersion(hash: string): string {
+  return crypto.createHash("sha256").update(hash, "utf8").digest("hex").slice(0, 16);
+}
+
+function sanitizeRelativeReturnTo(raw: unknown): string {
+  if (typeof raw !== "string") return "/";
+  if (/[\x00-\x1f\x7f]/.test(raw)) return "/";
+  return /^\/(?:[^/\\\x00-\x1f\x7f].*)?$/.test(raw) ? raw : "/";
+}
+
+function getTrustedClientIp(req: express.Request): string {
+  const remote = req.socket.remoteAddress || "127.0.0.1";
+  const isLocalOrContainerProxy =
+    remote === "127.0.0.1" ||
+    remote === "::1" ||
+    remote === "::ffff:127.0.0.1" ||
+    remote.startsWith("172.") ||
+    remote.startsWith("::ffff:172.") ||
+    remote.startsWith("10.");
+  if (process.env.CLOUDRON === "1" && isLocalOrContainerProxy) {
+    const xRealIp = typeof req.headers["x-real-ip"] === "string" ? req.headers["x-real-ip"].trim() : "";
+    if (xRealIp && /^[0-9a-fA-F:.]+$/.test(xRealIp)) {
+      return xRealIp;
+    }
+  }
+  return remote.replace(/^::ffff:/, "");
+}
+
+export class AppRouterServer {
+  private readonly app = express();
+  private server: http.Server | null = null;
+  private boundPort = 0;
+  private readonly ipWindows = new Map<string, number[]>();
+
+  constructor(private readonly options: AppRouterOptions) {
+    this.app.disable("x-powered-by");
+    this.setupRoutes();
+  }
+
+  getPort(): number {
+    return this.boundPort;
+  }
+
+  private checkIpRateLimit(bucket: string, ip: string, maxRequests: number, windowMs: number): boolean {
+    const key = `${bucket}:${ip}`;
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const prev = this.ipWindows.get(key) ?? [];
+    const active = prev.filter((t) => t > cutoff);
+    if (active.length >= maxRequests) {
+      this.ipWindows.set(key, active);
+      return false;
+    }
+    active.push(now);
+    this.ipWindows.set(key, active);
+    if (this.ipWindows.size > 5000) {
+      const oldest = this.ipWindows.keys().next().value;
+      if (oldest) this.ipWindows.delete(oldest);
+    }
+    return true;
+  }
+
+  private setupRoutes(): void {
+    // 1. Capture frontend & HTMX runtime errors safely (requires Preview authorization + rate limit)
+    this.app.post(
+      "/__errors",
+      express.json({ limit: "16kb" }),
+      async (req, res) => {
+        const cookies = parseCookies(req.headers.cookie);
+        const queryToken = typeof req.query.__aloha_preview_token === "string" ? req.query.__aloha_preview_token : null;
+        const previewToken = queryToken ?? cookies.aloha_preview_token ?? "";
+        const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
+        if (!previewClaims) {
+          res.status(403).json({ error: "Preview authorization required" });
+          return;
+        }
+        const clientIp = getTrustedClientIp(req);
+        if (!this.checkIpRateLimit("errors", clientIp, 10, 60_000)) {
+          res.status(429).json({ error: "Too many error reports" });
+          return;
+        }
+
+        const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
+        const route = typeof body.route === "string" ? body.route.slice(0, 180) : "/";
+        const status = typeof body.status === "number" ? body.status : 500;
+        const errorClass = typeof body.errorClass === "string" ? body.errorClass.slice(0, 80) : "BrowserError";
+        const message = typeof body.message === "string" ? body.message.slice(0, 300) : "Client error";
+
+        await this.options.selfHeal
+          .reportError({
+            source: "browser",
+            route,
+            statusCode: status,
+            errorClass,
+            message
+          })
+          .catch(() => undefined);
+
+        res.status(204).end();
+      }
+    );
+
+    // 2. Password visitor unlock endpoint for accessMode === "password"
+    this.app.post(
+      "/__aloha_access/unlock",
+      express.urlencoded({ extended: false, limit: "4kb" }),
+      async (req, res) => {
+        const clientIp = getTrustedClientIp(req);
+        if (!this.checkIpRateLimit("unlock", clientIp, 8, 60_000)) {
+          res.status(429).type("html").send(renderPasswordGateHtml("Too many unlock attempts. Please wait a minute."));
+          return;
+        }
+
+        const password = typeof req.body?.password === "string" ? req.body.password : "";
+        const storedHash = this.options.vault.getSecret("SITE_VISITOR_PASSWORD_HASH");
+        if (!storedHash) {
+          res.redirect("/");
+          return;
+        }
+        const ok = await verifyScryptPassword(password, storedHash);
+        if (!ok) {
+          res.status(401).type("html").send(renderPasswordGateHtml("Incorrect password. Please try again."));
+          return;
+        }
+        const passwordVersion = computePasswordVersion(storedHash);
+        const visitorJwt = await this.options.studioAuth.signVisitorToken({
+          accessMode: "password",
+          purpose: "visitor",
+          passwordVersion
+        });
+        const isHttps = this.options.studioAuth.detectHttps(req);
+        res.append(
+          "Set-Cookie",
+          `aloha_visitor_sid=${encodeURIComponent(visitorJwt)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=604800${isHttps ? "; Secure" : ""}`
+        );
+        res.redirect("/");
+      }
+    );
+
+    // 2b. Cross-origin Cloudron SSO handoff exchange for only_me / cloudron_team on LIVE_DOMAIN
+    this.app.get("/__aloha_access/sso", async (req, res) => {
+      const token = typeof req.query.token === "string" ? req.query.token : "";
+      const claims = token ? await this.options.studioAuth.verifyVisitorToken(token, "live_handoff") : null;
+      if (!claims?.ssoUser) {
+        res.status(403).type("html").send(
+          `<!doctype html><html><body style="font-family:system-ui;padding:40px"><h2>SSO Handoff Invalid or Expired</h2><p>Please sign in again through ALOHA Studio.</p></body></html>`
+        );
+        return;
+      }
+
+      const config = this.options.getSiteConfig();
+      const liveSsoJwt = await this.options.studioAuth.signVisitorToken(
+        {
+          accessMode: config.accessMode === "only_me" ? "only_me" : "cloudron_team",
+          purpose: "live_sso",
+          ssoUser: claims.ssoUser
+        },
+        43_200
+      );
+      const isHttps = this.options.studioAuth.detectHttps(req);
+      res.append(
+        "Set-Cookie",
+        `aloha_live_sso=${encodeURIComponent(liveSsoJwt)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200${isHttps ? "; Secure" : ""}`
+      );
+      res.redirect(sanitizeRelativeReturnTo(req.query.returnTo));
+    });
+
+    // 3. Main dual-origin proxy handler to OpenResty Preview / Live Unix sockets
+    this.app.use(async (req, res) => {
+      // Anti-spoofing: strip any client-sent X-Aloha-* and X-Forwarded-Host headers
+      for (const headerName of Object.keys(req.headers)) {
+        const lower = headerName.toLowerCase();
+        if (lower.startsWith("x-aloha-") || lower === "x-forwarded-host") {
+          delete req.headers[headerName];
+        }
+      }
+
+      const clientIp = getTrustedClientIp(req);
+      const externalProto = this.options.studioAuth.detectHttps(req) ? "https" : "http";
+      const config = this.options.getSiteConfig();
+      const cookies = parseCookies(req.headers.cookie);
+
+      // Verify Preview Token (query param or cookie)
+      const queryToken = typeof req.query.__aloha_preview_token === "string" ? req.query.__aloha_preview_token : null;
+      const cookieToken = cookies.aloha_preview_token ?? null;
+      const previewToken = queryToken ?? cookieToken;
+      const previewClaims = previewToken ? await this.options.studioAuth.verifyPreviewToken(previewToken) : null;
+      const previewAuthorized = Boolean(previewClaims);
+
+      if (queryToken && previewClaims) {
+        const isHttps = this.options.studioAuth.detectHttps(req);
+        res.append(
+          "Set-Cookie",
+          `aloha_preview_token=${encodeURIComponent(queryToken)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=43200${isHttps ? "; Secure" : ""}`
+        );
+      }
+
+      // Enforce 4-Mode Access Gate (when not authorized as Studio Preview)
+      let trustedUserHeaders: Record<string, string> = {};
+      if (!previewAuthorized) {
+        if (config.accessMode === "password") {
+          const visitorJwt = cookies.aloha_visitor_sid;
+          const visitorValid = visitorJwt
+            ? await this.options.studioAuth.verifyVisitorToken(visitorJwt, "visitor")
+            : null;
+          const storedHash = this.options.vault.getSecret("SITE_VISITOR_PASSWORD_HASH");
+          const expectedVersion = storedHash ? computePasswordVersion(storedHash) : undefined;
+          if (!visitorValid || (expectedVersion && visitorValid.passwordVersion !== expectedVersion)) {
+            res.status(401).type("html").send(renderPasswordGateHtml());
+            return;
+          }
+        } else if (config.accessMode === "only_me" || config.accessMode === "cloudron_team") {
+          const liveSsoJwt = cookies.aloha_live_sso;
+          const liveSsoClaims = liveSsoJwt
+            ? await this.options.studioAuth.verifyVisitorToken(liveSsoJwt, "live_sso")
+            : null;
+
+          let ssoUser = liveSsoClaims?.ssoUser ?? null;
+          if (!ssoUser) {
+            const studioUser = await this.options.studioAuth.authenticateCookieHeader(req.headers.cookie);
+            if (studioUser) {
+              ssoUser = {
+                id: studioUser.id,
+                username: studioUser.username,
+                name: studioUser.name,
+                email: studioUser.email,
+                role:
+                  studioUser.authMode === "dev" ||
+                  (studioUser.groups ?? []).some((g) => ["admin", "admins", "owners"].includes(g.toLowerCase()))
+                    ? "admin"
+                    : "member"
+              };
+            }
+          }
+
+          if (!ssoUser || (config.accessMode === "only_me" && ssoUser.role !== "admin")) {
+            const handoffUrl = `${config.studioOriginUrl.replace(/\/+$/, "")}/auth/live-handoff?returnTo=${encodeURIComponent(req.originalUrl || "/")}`;
+            res.status(403).type("html").send(
+              `<!doctype html><html><body style="font-family:system-ui;padding:40px;max-width:460px;margin:auto">` +
+                `<h2>Private ALOHA Site</h2><p>Access is restricted to ${config.accessMode === "only_me" ? "the site owner" : "authorized Cloudron team members"}.</p>` +
+                `<p><a href="${handoffUrl.replace(/"/g, "&quot;")}" style="display:inline-block;padding:10px 16px;background:#0f766e;color:#fff;border-radius:8px;text-decoration:none;font-weight:600">Sign in via ALOHA Studio</a></p>` +
+                `</body></html>`
+            );
+            return;
+          }
+
+          trustedUserHeaders = {
+            "x-aloha-cloudron-user": ssoUser.username,
+            "x-aloha-cloudron-email": ssoUser.email ?? `${ssoUser.username}@cloudron.local`,
+            "x-aloha-cloudron-name": ssoUser.name,
+            "x-aloha-cloudron-role": ssoUser.role
+          };
+        }
+      }
+
+      const usePreviewSocket = previewAuthorized || config.publishMode === "turbo";
+      const socketPath = usePreviewSocket ? this.options.previewSocketPath : this.options.liveSocketPath;
+
+      await this.proxyToOpenResty(req, res, {
+        socketPath,
+        studioOrigin: config.studioOriginUrl,
+        previewAuthorized,
+        trustedUserHeaders: {
+          ...trustedUserHeaders,
+          "x-aloha-client-ip": clientIp,
+          "x-aloha-external-proto": externalProto
+        }
+      });
+    });
+  }
+
+  private async proxyToOpenResty(
+    req: express.Request,
+    res: express.Response,
+    opts: {
+      socketPath: string;
+      studioOrigin: string;
+      previewAuthorized: boolean;
+      trustedUserHeaders: Record<string, string>;
+    }
+  ): Promise<void> {
+    // Remove preview query parameters before passing URL to app
+    let targetPath = req.originalUrl || "/";
+    if (targetPath.includes("__aloha_preview_token=") || targetPath.includes("aloha_preview=")) {
+      const u = new URL(targetPath, "http://localhost");
+      u.searchParams.delete("__aloha_preview_token");
+      u.searchParams.delete("aloha_preview");
+      targetPath = `${u.pathname}${u.search}`;
+    }
+
+    const forwardHeaders: http.OutgoingHttpHeaders = {};
+    for (const [k, v] of Object.entries(req.headers)) {
+      if (v === undefined) continue;
+      const lower = k.toLowerCase();
+      if (lower === "connection" || lower === "accept-encoding" || lower === "content-length" || lower === "x-forwarded-host") {
+        continue;
+      }
+      forwardHeaders[k] = v;
+    }
+    forwardHeaders["accept-encoding"] = "identity";
+    for (const [k, v] of Object.entries(opts.trustedUserHeaders)) {
+      forwardHeaders[k] = v;
+    }
+
+    let reqBody = Buffer.alloc(0);
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      const bodyChunks: Buffer[] = [];
+      for await (const chunk of req) {
+        bodyChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+      }
+      reqBody = Buffer.concat(bodyChunks);
+      if (reqBody.length > 0) {
+        forwardHeaders["content-length"] = String(reqBody.length);
+      }
+    }
+
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (!settled) {
+          settled = true;
+          resolve();
+        }
+      };
+
+      const upstreamReq = http.request(
+        {
+          socketPath: opts.socketPath,
+          path: targetPath,
+          method: req.method,
+          headers: forwardHeaders
+        },
+        (upstreamRes) => {
+          const status = upstreamRes.statusCode ?? 502;
+          const ct = String(upstreamRes.headers["content-type"] ?? "").toLowerCase();
+          const disp = String(upstreamRes.headers["content-disposition"] ?? "").toLowerCase();
+          const isHtml = ct.includes("text/html") && !disp.includes("attachment");
+
+          if (status >= 500 && !targetPath.startsWith("/__errortest/")) {
+            void this.options.selfHeal
+              .reportError({
+                source: "nginx",
+                route: targetPath.split("?")[0] || "/",
+                statusCode: status,
+                errorClass: `HTTP_${status}`,
+                message: `App route ${targetPath.split("?")[0]} returned status ${status}`
+              })
+              .catch(() => undefined);
+          }
+
+          const rewriteLocation = (value: string | string[] | undefined): string | string[] | undefined => {
+            if (!value || !this.options.studioAuth.detectHttps(req) || typeof req.headers.host !== "string") {
+              return value;
+            }
+            const httpPrefix = `http://${req.headers.host}/`;
+            const httpsPrefix = `https://${req.headers.host}/`;
+            const fix = (loc: string) => (loc.startsWith(httpPrefix) ? httpsPrefix + loc.slice(httpPrefix.length) : loc);
+            return Array.isArray(value) ? value.map(fix) : fix(value);
+          };
+
+          if (!isHtml) {
+            res.status(status);
+            for (const [k, v] of Object.entries(upstreamRes.headers)) {
+              const lower = k.toLowerCase();
+              if (v !== undefined && lower !== "transfer-encoding") {
+                res.setHeader(k, lower === "location" ? (rewriteLocation(v) ?? v) : v);
+              }
+            }
+            upstreamRes.on("error", done);
+            upstreamRes.once("end", done);
+            upstreamRes.pipe(res);
+            return;
+          }
+
+          const htmlChunks: Buffer[] = [];
+          upstreamRes.on("error", done);
+          upstreamRes.on("data", (d: Buffer) => htmlChunks.push(d));
+          upstreamRes.once("end", () => {
+            const rawHtml = Buffer.concat(htmlChunks).toString("utf8");
+            const script = buildInjectedRuntimeScript(opts.studioOrigin, opts.previewAuthorized);
+            const injected = rawHtml.includes("</body>")
+              ? rawHtml.replace("</body>", `${script}</body>`)
+              : `${rawHtml}${script}`;
+            const outBuf = Buffer.from(injected, "utf8");
+
+            res.status(status);
+            for (const [k, v] of Object.entries(upstreamRes.headers)) {
+              const lower = k.toLowerCase();
+              if (v !== undefined && lower !== "transfer-encoding" && lower !== "content-length") {
+                res.setHeader(k, lower === "location" ? (rewriteLocation(v) ?? v) : v);
+              }
+            }
+            res.setHeader("content-length", String(outBuf.length));
+            res.end(outBuf);
+            done();
+          });
+        }
+      );
+
+      upstreamReq.on("error", (err) => {
+        if (!res.headersSent) {
+          res.status(502).type("html").send(
+            `<!doctype html><html><body style="font-family:system-ui;padding:40px"><h2>App starting or unavailable</h2><p>${err.message.replace(/[<>&"]/g, "")}</p></body></html>`
+          );
+        }
+        done();
+      });
+
+      if (reqBody.length > 0) {
+        upstreamReq.write(reqBody);
+      }
+      upstreamReq.end();
+    });
+  }
+
+  async start(): Promise<{ port: number }> {
+    if (this.server) return { port: this.boundPort };
+    const host = this.options.host ?? "0.0.0.0";
+    const port = this.options.port ?? 3001;
+
+    this.server = http.createServer(this.app);
+    await new Promise<void>((resolve, reject) => {
+      this.server!.once("error", reject);
+      this.server!.listen(port, host, () => resolve());
+    });
+    const addr = this.server.address() as AddressInfo;
+    this.boundPort = addr.port;
+    return { port: this.boundPort };
+  }
+
+  async stop(): Promise<void> {
+    if (!this.server) return;
+    const srv = this.server;
+    this.server = null;
+    this.boundPort = 0;
+    await new Promise<void>((resolve, reject) => {
+      srv.close((err) => (err ? reject(err) : resolve()));
+    });
+  }
+}

@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 0007
+
+DATA_DIR="${ALOHA_DATA_DIR:-/app/data}"
+RUN_DIR="${ALOHA_RUN_DIR:-/run/aloha}"
+LAUNCHER_SOCK="${ALOHA_LAUNCHER_SOCKET:-${RUN_DIR}/launcher.sock}"
+
+CLOUDRON_UID=$(id -u cloudron)
+CLOUDRON_GID=$(id -g cloudron)
+APP_UID=$(id -u aloha-app)
+APP_GID=$(id -g aloha-app)
+
+# Persistent directory hierarchy & DAC boundaries on Cloudron /app/data
+install -d -m 0755 -o root -g root "${DATA_DIR}"
+install -d -m 0700 -o "${CLOUDRON_UID}" -g "${CLOUDRON_GID}" "${DATA_DIR}/studio" "${DATA_DIR}/studio/snapshots" "${DATA_DIR}/studio/app-repo.git"
+install -d -m 0755 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${DATA_DIR}/tools" "${DATA_DIR}/tools/bin"
+install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${DATA_DIR}/app" "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
+install -d -m 2750 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${DATA_DIR}/app/published"
+
+# Migrate any legacy .git directory out of app/repo into Studio-owned 0700 storage
+if [ -d "${DATA_DIR}/app/repo/.git" ]; then
+  if [ ! -f "${DATA_DIR}/studio/app-repo.git/HEAD" ]; then
+    cp -a "${DATA_DIR}/app/repo/.git/." "${DATA_DIR}/studio/app-repo.git/" || true
+  fi
+  rm -rf "${DATA_DIR}/app/repo/.git"
+fi
+
+chown -R "${CLOUDRON_UID}:${CLOUDRON_GID}" "${DATA_DIR}/studio"
+chown -R "${CLOUDRON_UID}:${APP_GID}" "${DATA_DIR}/tools" "${DATA_DIR}/app/published"
+chown -R "${APP_UID}:${APP_GID}" "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
+chmod g+s "${DATA_DIR}/app" "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads" "${DATA_DIR}/app/published"
+chmod -R g+rwX "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
+
+# Pre-create SQLite WAL databases if absent so Cloudron sqlite localstorage backup never fails on fresh installs
+if [ ! -f "${DATA_DIR}/studio/events.db" ]; then
+  sqlite3 "${DATA_DIR}/studio/events.db" "PRAGMA journal_mode=WAL;"
+  chown "${CLOUDRON_UID}:${CLOUDRON_GID}" "${DATA_DIR}/studio/events.db"*
+  chmod 0600 "${DATA_DIR}/studio/events.db"*
+fi
+if [ ! -f "${DATA_DIR}/app/data/app.db" ]; then
+  sqlite3 "${DATA_DIR}/app/data/app.db" "PRAGMA journal_mode=WAL;"
+  chown "${APP_UID}:${APP_GID}" "${DATA_DIR}/app/data/app.db"*
+  chmod 0660 "${DATA_DIR}/app/data/app.db"*
+fi
+
+# Ephemeral /run & /tmp directories for --read-only rootfs compatibility
+install -d -m 0755 -o root -g root "${RUN_DIR}"
+install -d -m 2750 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${RUN_DIR}/bridge"
+install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${RUN_DIR}/sockets" "${RUN_DIR}/nginx-preview" "${RUN_DIR}/nginx-live"
+install -d -m 0700 -o "${CLOUDRON_UID}" -g "${CLOUDRON_GID}" /tmp/node-compile-cache
+
+export ALOHA_DATA_DIR="${DATA_DIR}"
+export ALOHA_RUN_DIR="${RUN_DIR}"
+export ALOHA_LAUNCHER_SOCKET="${LAUNCHER_SOCK}"
+export ALOHA_CLOUDRON_GID="${CLOUDRON_GID}"
+export ALOHA_APP_UID="${APP_UID}"
+export ALOHA_APP_GID="${APP_GID}"
+export NODE_COMPILE_CACHE="/tmp/node-compile-cache"
+
+# Start minimal privilege launcher daemon (Unix socket only, zero network sockets)
+node --no-warnings=ExperimentalWarning /app/code/dist/server/launcher-daemon.js &
+LAUNCHER_PID=$!
+
+cleanup() {
+  if kill -0 "${LAUNCHER_PID}" 2>/dev/null; then
+    kill -TERM "${LAUNCHER_PID}" 2>/dev/null || true
+    wait "${LAUNCHER_PID}" 2>/dev/null || true
+  fi
+}
+trap cleanup TERM INT EXIT
+
+for _ in $(seq 1 50); do
+  if [ -S "${LAUNCHER_SOCK}" ]; then
+    break
+  fi
+  if ! kill -0 "${LAUNCHER_PID}" 2>/dev/null; then
+    echo "[aloha] Launcher daemon exited unexpectedly during startup." >&2
+    exit 1
+  fi
+  sleep 0.1
+done
+
+# Drop root privileges for Studio Control Plane + Live App Router while keeping supplementary aloha-app GID
+setpriv \
+  --reuid="${CLOUDRON_UID}" \
+  --regid="${CLOUDRON_GID}" \
+  --groups="${APP_GID}" \
+  --no-new-privs \
+  -- node --no-warnings=ExperimentalWarning /app/code/dist/server/index.js &
+STUDIO_PID=$!
+
+wait -n "${LAUNCHER_PID}" "${STUDIO_PID}"
+EXIT_CODE=$?
+kill -TERM "${STUDIO_PID}" "${LAUNCHER_PID}" 2>/dev/null || true
+wait || true
+exit "${EXIT_CODE}"

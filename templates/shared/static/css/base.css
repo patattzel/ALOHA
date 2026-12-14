@@ -1,0 +1,228 @@
+/* ALOHA UI Kit — Classless Semantic Foundation (uses ONLY --aloha-* tokens) */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  font-family: var(--aloha-font-sans);
+  background-color: var(--aloha-bg);
+  color: var(--aloha-text);
+  line-height: 1.55;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background-color: var(--aloha-bg);
+  color: var(--aloha-text);
+  font-family: var(--aloha-font-sans);
+  font-size: 0.95rem;
+  -webkit-font-smoothing: antialiased;
+}
+
+main {
+  flex: 1 0 auto;
+  padding-block: calc(var(--aloha-space-unit) * 7);
+}
+
+h1, h2, h3, h4 {
+  margin: 0 0 calc(var(--aloha-space-unit) * 2);
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  line-height: 1.25;
+  color: var(--aloha-text);
+}
+
+h1 {
+  font-size: clamp(1.5rem, 2.5vw, 2rem);
+}
+
+h2 {
+  font-size: clamp(1.2rem, 1.8vw, 1.45rem);
+}
+
+h3 {
+  font-size: 1.05rem;
+}
+
+p {
+  margin: 0 0 calc(var(--aloha-space-unit) * 3);
+}
+
+p:last-child {
+  margin-bottom: 0;
+}
+
+a {
+  color: var(--aloha-accent);
+  text-decoration: none;
+  font-weight: 500;
+}
+
+a:hover {
+  text-decoration: underline;
+}
+
+code,
+pre,
+kbd {
+  font-family: var(--aloha-font-mono);
+  font-size: 0.875em;
+}
+
+code {
+  background-color: var(--aloha-surface-alt);
+  border: 1px solid var(--aloha-border);
+  border-radius: calc(var(--aloha-radius) * 0.5);
+  padding: 0.1em 0.35em;
+}
+
+pre {
+  margin: 0;
+  padding: calc(var(--aloha-space-unit) * 4);
+  background-color: var(--aloha-surface-alt);
+  border: 1px solid var(--aloha-border);
+  border-radius: var(--aloha-radius);
+  overflow-x: auto;
+}
+
+hr {
+  border: 0;
+  border-top: 1px solid var(--aloha-border);
+  margin: calc(var(--aloha-space-unit) * 4) 0;
+}
+
+ul,
+ol {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+
+thead th {
+  text-align: left;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--aloha-text-muted);
+  background-color: var(--aloha-surface-alt);
+  border-bottom: 1px solid var(--aloha-border);
+  padding: calc(var(--aloha-space-unit) * 2.5) calc(var(--aloha-space-unit) * 3.5);
+  font-weight: 600;
+}
+
+tbody td {
+  padding: calc(var(--aloha-space-unit) * 3) calc(var(--aloha-space-unit) * 3.5);
+  border-bottom: 1px solid var(--aloha-border);
+  vertical-align: middle;
+}
+
+tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+tbody tr:hover {
+  background-color: var(--aloha-surface-alt);
+}
+
+label {
+  display: block;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--aloha-text);
+  margin-bottom: calc(var(--aloha-space-unit) * 1.25);
+}
+
+input[type="text"],
+input[type="email"],
+input[type="password"],
+input[type="number"],
+input[type="date"],
+input[type="search"],
+input[type="url"],
+select,
+textarea {
+  width: 100%;
+  font-family: var(--aloha-font-sans);
+  font-size: 0.92rem;
+  color: var(--aloha-text);
+  background-color: var(--aloha-surface);
+  border: 1px solid var(--aloha-border);
+  border-radius: var(--aloha-radius);
+  padding: calc(var(--aloha-space-unit) * 2.25) calc(var(--aloha-space-unit) * 3);
+  transition: border-color 140ms ease, box-shadow 140ms ease;
+}
+
+textarea {
+  min-height: 5.5rem;
+  resize: vertical;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--aloha-text-muted);
+  opacity: 0.7;
+}
+
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+button:focus-visible,
+a:focus-visible {
+  outline: 2px solid var(--aloha-accent);
+  outline-offset: 2px;
+}
+
+input[type="checkbox"],
+input[type="radio"] {
+  accent-color: var(--aloha-accent);
+  width: 1rem;
+  height: 1rem;
+}
+
+button {
+  font-family: var(--aloha-font-sans);
+  cursor: pointer;
+}
+
+dialog {
+  border: 1px solid var(--aloha-border);
+  border-radius: var(--aloha-radius);
+  background-color: var(--aloha-surface);
+  color: var(--aloha-text);
+  box-shadow: var(--aloha-shadow);
+  padding: calc(var(--aloha-space-unit) * 6);
+  max-width: min(92vw, 34rem);
+}
+
+dialog::backdrop {
+  background-color: color-mix(in srgb, var(--aloha-text) 45%, transparent);
+}
+
+footer {
+  border-top: 1px solid var(--aloha-border);
+  background-color: var(--aloha-surface);
+  padding-block: calc(var(--aloha-space-unit) * 5);
+  color: var(--aloha-text-muted);
+  font-size: 0.85rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,79 @@
+<div class="aloha-between" data-aloha="Projects Header">
+  <div>
+    <h1>Projects</h1>
+    <p class="aloha-muted">Create a project or filter existing workspaces.</p>
+  </div>
+</div>
+
+<% if error_msg and error_msg ~= "" then %>
+  <div class="aloha-alert aloha-alert-danger" role="alert"><%= error_msg %></div>
+<% end %>
+
+<section class="aloha-card" data-aloha="Create Project Card">
+  <div class="aloha-card-header">
+    <h2 class="aloha-card-title">New Project</h2>
+    <span class="aloha-help">Adds instantly without reloading</span>
+  </div>
+  <div id="projects-feedback"></div>
+  <form
+    method="post"
+    action="/projects"
+    hx-post="/projects"
+    hx-target="#projects-list"
+    hx-swap="afterbegin"
+    hx-on::after-request="if(event.detail.successful){ this.reset(); document.getElementById('projects-feedback').innerHTML=''; const empty = document.getElementById('projects-empty'); if(empty){ empty.remove(); } }"
+    class="aloha-grid aloha-grid-2"
+    data-aloha="New Project Form"
+  >
+    <input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />
+    <div class="aloha-field">
+      <label for="project-name">Project name</label>
+      <input id="project-name" name="name" type="text" required maxlength="120" placeholder="e.g. Summer Festival Planning" />
+    </div>
+    <div class="aloha-field">
+      <label for="project-desc">Short description (optional)</label>
+      <input id="project-desc" name="description" type="text" maxlength="240" placeholder="What is this workspace for?" />
+    </div>
+    <div>
+      <button type="submit" class="aloha-btn aloha-btn-primary">Create Project</button>
+    </div>
+  </form>
+</section>
+
+<section class="aloha-stack aloha-stack-sm" data-aloha="Project Filter Bar">
+  <form method="get" action="/projects" class="aloha-between">
+    <div class="aloha-tabs" role="tablist" aria-label="Filter projects by status">
+      <a href="/projects?status=all&amp;q=<%= q or '' %>" class="aloha-tab <%= status_filter == 'all' and 'aloha-tab-active' or '' %>">All</a>
+      <a href="/projects?status=active&amp;q=<%= q or '' %>" class="aloha-tab <%= status_filter == 'active' and 'aloha-tab-active' or '' %>">Active</a>
+      <a href="/projects?status=archived&amp;q=<%= q or '' %>" class="aloha-tab <%= status_filter == 'archived' and 'aloha-tab-active' or '' %>">Archived</a>
+    </div>
+    <div class="aloha-row">
+      <label for="projects-search" class="aloha-sr-only">Search projects</label>
+      <input
+        id="projects-search"
+        name="q"
+        type="search"
+        value="<%= q or "" %>"
+        placeholder="Search projects..."
+        hx-get="/projects?partial=list&amp;status=<%= status_filter or 'all' %>"
+        hx-trigger="keyup changed delay:250ms, search"
+        hx-target="#projects-list"
+      />
+      <input type="hidden" name="status" value="<%= status_filter or 'all' %>" />
+      <button type="submit" class="aloha-btn aloha-btn-ghost aloha-btn-sm">Filter</button>
+    </div>
+  </form>
+</section>
+
+<section id="projects-list" class="aloha-grid aloha-grid-2" data-aloha="Project List">
+  <% if projects and #projects > 0 then %>
+    <% for _, proj in ipairs(projects) do %>
+      <% render("views.partials.project_card", { project = proj }) %>
+    <% end %>
+  <% else %>
+    <div id="projects-empty" class="aloha-empty" data-aloha="Empty Projects State">
+      <h3>No projects found</h3>
+      <p class="aloha-muted">Use the form above to create your first project.</p>
+    </div>
+  <% end %>
+</section>

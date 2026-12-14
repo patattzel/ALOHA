@@ -1,0 +1,558 @@
+import { EventEmitter } from "node:events";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  readSync,
+  closeSync,
+  statSync,
+  writeFileSync
+} from "node:fs";
+import { execFileSync } from "node:child_process";
+import { join, resolve } from "node:path";
+import type { RuntimeBackend } from "./launcher.js";
+
+export interface OpenRestyInstanceConfig {
+  id: "openresty-preview" | "openresty-live";
+  socketPath: string;
+  runtimeDir: string;
+  appRoot: string;
+  luaSdkDir: string;
+  dbPath: string;
+  uploadsDir: string;
+  bridgeSocketPath: string;
+  bridgeToken: string;
+  cronToken: string;
+  sessionSecret: string;
+  siteName: string;
+  safeMode: boolean;
+  codeCache: "on" | "off";
+  postgresUrl?: string;
+  liveOriginUrl?: string;
+}
+
+export interface ParsedAppError {
+  source: "nginx" | "lua";
+  route: string;
+  statusCode: number;
+  errorClass: string;
+  message: string;
+  rawLine: string;
+}
+
+export function findOpenRestyBinary(): string {
+  const candidates = [
+    process.env.OPENRESTY_BIN,
+    "/usr/local/openresty/bin/openresty",
+    "/usr/bin/openresty"
+  ].filter(Boolean) as string[];
+
+  for (const bin of candidates) {
+    if (existsSync(bin)) return bin;
+  }
+  try {
+    return execFileSync("which", ["openresty"], { encoding: "utf8" }).trim();
+  } catch {
+    return "openresty";
+  }
+}
+
+export function generateNginxConf(cfg: OpenRestyInstanceConfig): string {
+  const appRoot = resolve(cfg.appRoot);
+  const sdkDir = resolve(cfg.luaSdkDir);
+  const luaPath = [
+    `${appRoot}/?.lua`,
+    `${appRoot}/?/init.lua`,
+    `${sdkDir}/?.lua`,
+    `${sdkDir}/?/init.lua`,
+    "/usr/local/openresty/site/lualib/?.lua",
+    "/usr/local/openresty/site/lualib/?/init.lua",
+    "/usr/local/openresty/lualib/?.lua",
+    "/usr/local/openresty/lualib/?/init.lua",
+    "/usr/local/share/lua/5.1/?.lua",
+    "/usr/local/share/lua/5.1/?/init.lua",
+    ";;"
+  ].join(";");
+
+  const luaCpath = [
+    "/usr/local/openresty/site/lualib/?.so",
+    "/usr/local/openresty/lualib/?.so",
+    "/usr/local/lib/lua/5.1/?.so",
+    "/usr/lib/x86_64-linux-gnu/lua/5.1/?.so",
+    "/usr/lib/aarch64-linux-gnu/lua/5.1/?.so",
+    ";;"
+  ].join(";");
+
+  const safeModeLuaBlock = `
+    if os.getenv("ALOHA_SAFE_MODE") == "1" and not _G.__aloha_sandboxed then
+      _G.__aloha_sandboxed = true
+      local orig_debug = debug
+      local dbg_getinfo = orig_debug and orig_debug.getinfo
+      local dbg_traceback = orig_debug and orig_debug.traceback
+      local dbg_getupvalue = orig_debug and orig_debug.getupvalue
+      local dbg_setupvalue = orig_debug and orig_debug.setupvalue
+      local dbg_upvaluejoin = orig_debug and orig_debug.upvaluejoin
+      local orig_require = require
+      local orig_loadstring = loadstring
+      local orig_load = load
+      local cached_ffi = package.loaded.ffi
+      package.loaded.ffi = nil
+
+      local function assert_trusted_debug_caller()
+        local caller = dbg_getinfo and dbg_getinfo(3, "S")
+        local src = caller and tostring(caller.source or "") or ""
+        if not src:find("^@/usr/local/share/lua/5%.1/")
+           and not src:find("^@/usr/local/openresty/") then
+          error("Blocked in ALOHA Safe Mode: debug upvalue access is disabled")
+        end
+      end
+
+      os.execute = function() error("Blocked in ALOHA Safe Mode: os.execute is disabled") end
+      io.popen = function() error("Blocked in ALOHA Safe Mode: io.popen is disabled") end
+      loadfile = function() error("Blocked in ALOHA Safe Mode: loadfile is disabled") end
+      dofile = function() error("Blocked in ALOHA Safe Mode: dofile is disabled") end
+      package.loadlib = function() error("Blocked in ALOHA Safe Mode: package.loadlib is disabled") end
+      local locked_cpath = package.cpath
+      local backslash = string.char(92)
+      if type(package.loaders) == "table" then
+        local orig_loader3 = package.loaders[3]
+        local orig_loader4 = package.loaders[4]
+        if orig_loader3 then
+          package.loaders[3] = function(mod)
+            local m = tostring(mod or "")
+            if m:find("/", 1, true) or m:find(backslash, 1, true) or m:find("..", 1, true) then
+              return "\\n\\tBlocked in ALOHA Safe Mode"
+            end
+            package.cpath = locked_cpath
+            return orig_loader3(m)
+          end
+        end
+        if orig_loader4 then
+          package.loaders[4] = function(mod)
+            local m = tostring(mod or "")
+            if m:find("/", 1, true) or m:find(backslash, 1, true) or m:find("..", 1, true) then
+              return "\\n\\tBlocked in ALOHA Safe Mode"
+            end
+            package.cpath = locked_cpath
+            return orig_loader4(m)
+          end
+        end
+      end
+
+      local function sanitize_chunkname(chunk, chunkname)
+        local caller = dbg_getinfo and dbg_getinfo(3, "S")
+        local src = caller and tostring(caller.source or "") or ""
+        local is_lapis_clone = src == "@/usr/local/share/lua/5.1/lapis/util/functions.lua"
+        if type(chunk) == "string" and chunk:sub(1, 1) == "\\27" then
+          if not is_lapis_clone then
+            error("Blocked in ALOHA Safe Mode: raw Lua bytecode loading is disabled")
+          end
+          return chunkname
+        end
+        if type(chunkname) == "string" and (chunkname:sub(1, 1) == "@" or chunkname:find("/usr/local/", 1, true)) then
+          return "=[aloha-sandbox]"
+        end
+        return chunkname or "=[aloha-sandbox]"
+      end
+
+      if orig_loadstring then
+        _G.loadstring = function(chunk, chunkname)
+          return orig_loadstring(chunk, sanitize_chunkname(chunk, chunkname))
+        end
+      end
+      if orig_load then
+        _G.load = function(ld, source, mode, env)
+          if type(ld) == "string" then
+            return orig_load(ld, sanitize_chunkname(ld, source), mode, env)
+          end
+          return orig_load(ld, sanitize_chunkname(nil, source), mode, env)
+        end
+      end
+
+      _G.require = function(mod)
+        local mod_s = tostring(mod or "")
+        if mod_s == "ffi"
+           or mod_s == "jit"
+           or mod_s:match("^jit%.")
+           or mod_s == "ngx.pipe"
+           or mod_s == "ngx.process"
+           or mod_s == "resty.shell" then
+          local caller = dbg_getinfo and dbg_getinfo(2, "S")
+          local src = caller and tostring(caller.source or "") or ""
+          if not src:find("^@/usr/local/openresty/") then
+            error("Blocked in ALOHA Safe Mode: restricted module access is disabled: " .. mod_s)
+          end
+          if mod_s == "ffi" then
+            cached_ffi = cached_ffi or orig_require("ffi")
+            package.loaded.ffi = nil
+            return cached_ffi
+          end
+        end
+        local res = orig_require(mod)
+        package.loaded.ffi = nil
+        return res
+      end
+
+      _G.debug = {
+        traceback = dbg_traceback,
+        getinfo = dbg_getinfo,
+        getupvalue = dbg_getupvalue and function(...)
+          assert_trusted_debug_caller()
+          return dbg_getupvalue(...)
+        end or nil,
+        setupvalue = dbg_setupvalue and function(...)
+          assert_trusted_debug_caller()
+          return dbg_setupvalue(...)
+        end or nil,
+        upvaluejoin = dbg_upvaluejoin and function(...)
+          assert_trusted_debug_caller()
+          return dbg_upvaluejoin(...)
+        end or nil,
+      }
+    end
+  `;
+
+  return `worker_processes 1;
+daemon off;
+pid ${cfg.runtimeDir}/nginx.pid;
+error_log ${cfg.runtimeDir}/logs/error.log error;
+
+env ALOHA_DB_PATH;
+env ALOHA_BRIDGE_SOCKET;
+env ALOHA_BRIDGE_TOKEN;
+env ALOHA_CRON_TOKEN;
+env ALOHA_SESSION_SECRET;
+env ALOHA_SAFE_MODE;
+env ALOHA_SITE_NAME;
+env ALOHA_UPLOADS_DIR;
+env ALOHA_LIVE_ORIGIN;
+env CLOUDRON_POSTGRESQL_URL;
+env LAPIS_ENVIRONMENT;
+
+events {
+  worker_connections 512;
+}
+
+http {
+  include /usr/local/openresty/nginx/conf/mime.types;
+  default_type application/octet-stream;
+  sendfile on;
+  server_tokens off;
+  client_max_body_size 10m;
+
+  access_log ${cfg.runtimeDir}/logs/access.log;
+  client_body_temp_path ${cfg.runtimeDir}/client_body_temp;
+  proxy_temp_path ${cfg.runtimeDir}/proxy_temp;
+  fastcgi_temp_path ${cfg.runtimeDir}/fastcgi_temp;
+  uwsgi_temp_path ${cfg.runtimeDir}/uwsgi_temp;
+  scgi_temp_path ${cfg.runtimeDir}/scgi_temp;
+
+  lua_code_cache ${cfg.codeCache};
+  lua_package_path "${luaPath}";
+  lua_package_cpath "${luaCpath}";
+
+  init_by_lua_block {
+    ${safeModeLuaBlock}
+  }
+
+  server {
+    listen unix:${cfg.socketPath};
+    charset utf-8;
+
+    location /static/ {
+      alias ${appRoot}/static/;
+      disable_symlinks on from=${appRoot};
+      access_log off;
+      expires 10m;
+    }
+
+    location /uploads/ {
+      alias ${resolve(cfg.uploadsDir)}/;
+      disable_symlinks on from=${resolve(cfg.uploadsDir)};
+      access_log off;
+      add_header Content-Disposition "attachment";
+      add_header X-Content-Type-Options "nosniff";
+    }
+
+    location /__aloha_internal_health {
+      access_log off;
+      default_type application/json;
+      return 200 '{"ok":true}';
+    }
+
+    location / {
+      default_type text/html;
+      content_by_lua_block {
+        ${safeModeLuaBlock}
+        require("lapis").serve("app")
+      }
+    }
+  }
+}
+`;
+}
+
+export class OpenRestyManager extends EventEmitter {
+  private readonly configs = new Map<"openresty-preview" | "openresty-live", OpenRestyInstanceConfig>();
+  private readonly logOffsets = new Map<string, number>();
+  private pollTimer: NodeJS.Timeout | null = null;
+  private readonly openrestyBin: string;
+
+  constructor(private readonly backend: RuntimeBackend) {
+    super();
+    this.openrestyBin = findOpenRestyBinary();
+  }
+
+  private ensureRuntimeDirs(cfg: OpenRestyInstanceConfig): void {
+    const dirs = [
+      cfg.runtimeDir,
+      join(cfg.runtimeDir, "logs"),
+      join(cfg.runtimeDir, "client_body_temp"),
+      join(cfg.runtimeDir, "proxy_temp"),
+      join(cfg.runtimeDir, "fastcgi_temp"),
+      join(cfg.runtimeDir, "uwsgi_temp"),
+      join(cfg.runtimeDir, "scgi_temp")
+    ];
+    for (const dir of dirs) {
+      mkdirSync(dir, { recursive: true, mode: 0o2770 });
+      try {
+        chmodSync(dir, 0o2770);
+      } catch {
+        // ignore if owned by root/other
+      }
+    }
+    const errLog = join(cfg.runtimeDir, "logs", "error.log");
+    if (!existsSync(errLog)) {
+      writeFileSync(errLog, "", { encoding: "utf8", mode: 0o660 });
+    }
+  }
+
+  async startOrReload(cfg: OpenRestyInstanceConfig): Promise<void> {
+    this.configs.set(cfg.id, cfg);
+    this.ensureRuntimeDirs(cfg);
+    mkdirSync(cfg.uploadsDir, { recursive: true, mode: 0o2770 });
+
+    const confPath = join(cfg.runtimeDir, "nginx.conf");
+    const nextConf = generateNginxConf(cfg);
+    const prevConf = existsSync(confPath) ? readFileSync(confPath, "utf8") : null;
+    writeFileSync(confPath, nextConf, { encoding: "utf8", mode: 0o640 });
+
+    const status = await this.backend.getServiceStatus(cfg.id);
+    if (status.running && prevConf === nextConf) {
+      // With lua_code_cache off, Lapis/Lua changes take effect on the next request without HUP.
+      if (cfg.codeCache === "on") {
+        const oldWorkers = status.pid ? this.listChildPids(status.pid) : [];
+        await this.backend.signalService(cfg.id, "HUP");
+        await this.waitForWorkerRollover(status.pid, oldWorkers, 1500);
+      }
+      return;
+    }
+
+    const env: Record<string, string> = {
+      ALOHA_DB_PATH: cfg.dbPath,
+      ALOHA_BRIDGE_SOCKET: cfg.bridgeSocketPath,
+      ALOHA_BRIDGE_TOKEN: cfg.bridgeToken,
+      ALOHA_CRON_TOKEN: cfg.cronToken,
+      ALOHA_SESSION_SECRET: cfg.sessionSecret,
+      ALOHA_SAFE_MODE: cfg.safeMode ? "1" : "0",
+      ALOHA_SITE_NAME: cfg.siteName,
+      ALOHA_UPLOADS_DIR: cfg.uploadsDir,
+      ALOHA_LIVE_ORIGIN: cfg.liveOriginUrl ?? "",
+      CLOUDRON_POSTGRESQL_URL: cfg.postgresUrl ?? "",
+      LAPIS_ENVIRONMENT: "production"
+    };
+
+    await this.backend.startService({
+      id: cfg.id,
+      command: this.openrestyBin,
+      args: ["-p", cfg.runtimeDir, "-c", confPath],
+      cwd: cfg.appRoot,
+      env
+    });
+
+    await this.waitForSocket(cfg.socketPath, 5000);
+    this.startErrorLogTailer();
+  }
+
+  async reloadCodeOrConfig(id: "openresty-preview" | "openresty-live"): Promise<void> {
+    const cfg = this.configs.get(id);
+    if (!cfg) return;
+    await this.startOrReload(cfg);
+  }
+
+  async restart(id: "openresty-preview" | "openresty-live"): Promise<void> {
+    const cfg = this.configs.get(id);
+    if (!cfg) return;
+    await this.backend.stopService(id);
+    await this.startOrReload(cfg);
+  }
+
+  async stopAll(): Promise<void> {
+    if (this.pollTimer) {
+      clearInterval(this.pollTimer);
+      this.pollTimer = null;
+    }
+    await this.backend.shutdown();
+  }
+
+  private async waitForSocket(socketPath: string, timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (existsSync(socketPath)) {
+        try {
+          chmodSync(socketPath, 0o660);
+        } catch {
+          // ignore if unowned
+        }
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    // Check error log tail for diagnosis
+    const anyCfg = [...this.configs.values()].find((c) => c.socketPath === socketPath);
+    let errDetail = "";
+    if (anyCfg) {
+      const errLog = join(anyCfg.runtimeDir, "logs", "error.log");
+      if (existsSync(errLog)) {
+        errDetail = readFileSync(errLog, "utf8").slice(-800);
+      }
+    }
+    throw new Error(`OpenResty socket ${socketPath} did not appear within ${timeoutMs}ms. ${errDetail}`);
+  }
+
+  private listChildPids(masterPid: number): number[] {
+    const children: number[] = [];
+    try {
+      for (const entry of readdirSync("/proc")) {
+        if (!/^\d+$/.test(entry)) continue;
+        try {
+          const stat = readFileSync(`/proc/${entry}/stat`, "utf8");
+          const closeParen = stat.lastIndexOf(")");
+          if (closeParen === -1) continue;
+          const rest = stat.slice(closeParen + 2).split(" ");
+          const ppid = Number.parseInt(rest[1] ?? "", 10);
+          if (ppid === masterPid) {
+            children.push(Number.parseInt(entry, 10));
+          }
+        } catch {
+          // process exited or unreadable
+        }
+      }
+    } catch {
+      // /proc unavailable
+    }
+    return children;
+  }
+
+  private async waitForWorkerRollover(
+    masterPid: number | null,
+    oldWorkers: number[],
+    timeoutMs: number
+  ): Promise<void> {
+    if (!masterPid || oldWorkers.length === 0) {
+      await new Promise((r) => setTimeout(r, 250));
+      return;
+    }
+    const oldSet = new Set(oldWorkers);
+    const deadline = Date.now() + timeoutMs;
+    await new Promise((r) => setTimeout(r, 30));
+    while (Date.now() < deadline) {
+      const current = this.listChildPids(masterPid);
+      const hasNewWorker = current.some((pid) => !oldSet.has(pid));
+      const allOldExited = current.every((pid) => !oldSet.has(pid));
+      if (hasNewWorker && allOldExited) {
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  }
+
+  private startErrorLogTailer(): void {
+    if (this.pollTimer) return;
+    this.pollTimer = setInterval(() => {
+      for (const cfg of this.configs.values()) {
+        const logPath = join(cfg.runtimeDir, "logs", "error.log");
+        this.pollErrorLogFile(logPath);
+      }
+    }, 500);
+    this.pollTimer.unref?.();
+  }
+
+  private pollErrorLogFile(logPath: string): void {
+    if (!existsSync(logPath)) return;
+    try {
+      const st = statSync(logPath);
+      const prevOffset = this.logOffsets.get(logPath) ?? 0;
+      const startOffset = st.size < prevOffset ? 0 : prevOffset;
+      if (st.size <= startOffset) return;
+
+      const bytesToRead = Math.min(64 * 1024, st.size - startOffset);
+      const buf = Buffer.alloc(bytesToRead);
+      const fd = openSync(logPath, "r");
+      try {
+        readSync(fd, buf, 0, bytesToRead, startOffset);
+      } finally {
+        closeSync(fd);
+      }
+      this.logOffsets.set(logPath, startOffset + bytesToRead);
+
+      const text = buf.toString("utf8");
+      for (const line of text.split(/\r?\n/)) {
+        const parsed = parseOpenRestyErrorLine(line);
+        if (parsed) {
+          this.emit("app_error", parsed);
+        }
+      }
+    } catch {
+      // ignore transient log read errors
+    }
+  }
+}
+
+export function parseOpenRestyErrorLine(line: string): ParsedAppError | null {
+  const trimmed = line.trim();
+  if (!trimmed) return null;
+
+  const jsonIdx = trimmed.indexOf("APP_ERROR ");
+  if (jsonIdx !== -1) {
+    const rawJson = trimmed.slice(jsonIdx + "APP_ERROR ".length).trim();
+    try {
+      const parsed = JSON.parse(rawJson) as {
+        route?: string;
+        status?: number;
+        error_class?: string;
+        message?: string;
+      };
+      return {
+        source: "lua",
+        route: parsed.route || "/",
+        statusCode: typeof parsed.status === "number" ? parsed.status : 500,
+        errorClass: parsed.error_class || "LuaHandlerError",
+        message: parsed.message || "Unhandled Lua exception",
+        rawLine: trimmed.slice(0, 400)
+      };
+    } catch {
+      // fall through
+    }
+  }
+
+  if (trimmed.includes("[error]") || trimmed.includes("lua entry thread aborted")) {
+    const reqMatch = trimmed.match(/request:\s*"[A-Z]+\s+([^"\s?]+)/);
+    const route = reqMatch?.[1] || "/";
+    if (route.startsWith("/__errortest/")) return null;
+    const msgMatch = trimmed.match(/lua entry thread aborted:\s*([^,]+)/) || trimmed.match(/\[error\]\s+\d+#\d+:\s+(.*)/);
+    return {
+      source: "nginx",
+      route,
+      statusCode: 500,
+      errorClass: "OpenRestyRuntimeError",
+      message: (msgMatch?.[1] || trimmed).slice(0, 300),
+      rawLine: trimmed.slice(0, 400)
+    };
+  }
+
+  return null;
+}

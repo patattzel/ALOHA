@@ -1,0 +1,4486 @@
+import {
+  ApiError,
+  StudioSocketClient,
+  studioApi,
+  type AppFileEntry,
+  type AuthErrorDetails,
+  type StudioWsConnectionState,
+  type StudioWsEvent
+} from "./api.js";
+import { icon, type IconName } from "./icons.js";
+import {
+  THEME_PRESETS,
+  normalizeThemeTokens,
+  renderThemeCss
+} from "../shared/theme-presets.js";
+import type {
+  AccessMode,
+  ActivityCard,
+  AgentAdapterId,
+  AgentConfig,
+  AppUserSummary,
+  BudgetSummary,
+  ChatMessageRecord,
+  CheckpointSummary,
+  CliToolStatus,
+  ErrorEventRecord,
+  HealthStatus,
+  LuaGateResult,
+  MailLogRecord,
+  PublishMode,
+  RestoreMode,
+  SecretMetaSummary,
+  SelectedElementContext,
+  SiteConfig,
+  StudioBootstrapPayload,
+  TableSchemaInfo,
+  ThemePresetId,
+  ThemeTokens
+} from "../shared/types.js";
+
+// ==================== XSS-SAFE ESCAPING & FORMATTERS ====================
+
+export function escapeHtml(value: unknown): string {
+  if (value === null || value === undefined) return "";
+  return String(value)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;")
+    .replaceAll("`", "&#96;");
+}
+
+export function safeUrl(raw: string | null | undefined, fallback = "#"): string {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (trimmed.startsWith("/")) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+      return parsed.toString();
+    }
+  } catch {
+    // reject malformed or unsafe schemes
+  }
+  return fallback;
+}
+
+function safeHex(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  return /^#[0-9a-fA-F]{6}$/.test(raw.trim()) ? raw.trim().toLowerCase() : fallback;
+}
+
+function formatSafeRichText(raw: string): string {
+  const escaped = escapeHtml(raw);
+  const withCode = escaped.replace(/&#96;([^&#]+)&#96;/g, (_m, inner: string) => `<code>${inner}</code>`);
+  return withCode.replace(/\n/g, "<br>");
+}
+
+function formatUsd(amount: number): string {
+  const n = Number.isFinite(amount) ? amount : 0;
+  return `$${n.toFixed(n > 0 && n < 0.01 ? 3 : 2)}`;
+}
+
+function formatBytes(bytes: number | null | undefined): string {
+  if (!bytes || !Number.isFinite(bytes)) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatTimeShort(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleString([], {
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+}
+
+function getDateBucket(iso: string): "Today" | "Yesterday" | "Older" {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "Older";
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 86_400_000;
+  const t = d.getTime();
+  if (t >= startOfToday) return "Today";
+  if (t >= startOfYesterday) return "Yesterday";
+  return "Older";
+}
+
+function buildPreviewIframeUrl(baseUrl: string, route: string, previewToken: string): string {
+  const cleanRoute = route.startsWith("/") ? route : `/${route}`;
+  try {
+    const parsed = new URL(baseUrl || "/", window.location.origin);
+    const routeUrl = new URL(cleanRoute, parsed.origin);
+    const merged = new URLSearchParams(parsed.search);
+    routeUrl.searchParams.forEach((v, k) => merged.set(k, v));
+    if (previewToken && !merged.has("__aloha_preview_token")) {
+      merged.set("__aloha_preview_token", previewToken);
+    }
+    routeUrl.search = merged.toString();
+    return routeUrl.toString();
+  } catch {
+    return cleanRoute;
+  }
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ==================== APPLICATION STATE ====================
+
+type PrimaryTab = "design" | "data" | "history" | "settings";
+type DataSubTab = "users" | "tables" | "mail";
+type ExpertSubTab = "files" | "diff" | "logs";
+type ViewportMode = "desktop" | "tablet" | "mobile";
+
+interface ToastItem {
+  id: number;
+  kind: "info" | "success" | "warning" | "danger";
+  message: string;
+}
+
+type ModalState =
+  | { kind: "none" }
+  | { kind: "onboarding"; step: 1 | 2 | 3 }
+  | { kind: "restore"; checkpoint: CheckpointSummary }
+  | { kind: "create_user" }
+  | { kind: "reset_password"; user: AppUserSummary }
+  | { kind: "delete_user"; user: AppUserSummary }
+  | { kind: "add_row"; table: TableSchemaInfo }
+  | { kind: "import_csv"; table: string }
+  | { kind: "test_mail" }
+  | { kind: "simulate_inbound_mail" }
+  | { kind: "ai_profile"; mode: "export" | "import"; exportedText: string };
+
+interface StudioState {
+  phase: "loading" | "unauthenticated" | "error" | "ready";
+  authError: AuthErrorDetails | null;
+  loadError: string | null;
+  studioTheme: "light" | "dark";
+  wsState: StudioWsConnectionState;
+
+  bootstrap: StudioBootstrapPayload | null;
+  activeTab: PrimaryTab;
+  dataSubTab: DataSubTab;
+
+  // Design & Preview
+  mobilePane: "chat" | "preview";
+  mobilePreviewUnread: boolean;
+  viewport: ViewportMode;
+  previewRoute: string;
+  previewNonce: number;
+  pickerEnabled: boolean;
+  selectedElement: SelectedElementContext | null;
+  chatPending: boolean;
+  activeRunId: string | null;
+  healthPopoverOpen: boolean;
+
+  // Appearance Drawer
+  appearanceOpen: boolean;
+  draftTheme: ThemeTokens;
+  appearanceSaving: boolean;
+
+  // Data, Users & Mail
+  dataLoaded: boolean;
+  dataLoading: boolean;
+  tables: TableSchemaInfo[];
+  selectedTable: string;
+  tableSearch: string;
+  tableRows: Record<string, unknown>[];
+  tableTotal: number;
+  editingRowPk: string | null;
+  editingRowDraft: Record<string, string>;
+  users: AppUserSummary[];
+  userSearch: string;
+  mailLogs: MailLogRecord[];
+
+  // Settings drafts
+  draftSitePassword: string;
+  draftSecretName: string;
+  draftSecretValue: string;
+  installingCliId: string | null;
+
+  // Onboarding drafts
+  obAdapter: AgentAdapterId;
+  obProvider: AgentConfig["provider"];
+  obApiKey: string;
+  obSiteName: string;
+  obStarterId: string;
+  obIdea: string;
+  obAccessMode: AccessMode;
+  obMailEnabled: boolean;
+  obSubmitting: boolean;
+
+  // Expert Mode Drawer
+  expertOpen: boolean;
+  expertTab: ExpertSubTab;
+  files: AppFileEntry[];
+  filesLoaded: boolean;
+  activeFilePath: string;
+  activeFileContent: string;
+  activeFileDirty: boolean;
+  fileSaving: boolean;
+  gateResult: LuaGateResult | null;
+  diffSha: string;
+  diffText: string;
+  diffLoading: boolean;
+  cliLogs: string[];
+  errorEvents: ErrorEventRecord[];
+  drillRunning: boolean;
+
+  // Modal & Toasts
+  modal: ModalState;
+  toasts: ToastItem[];
+}
+
+const savedStudioTheme = localStorage.getItem("aloha_studio_theme") === "dark" ? "dark" : "light";
+
+const state: StudioState = {
+  phase: "loading",
+  authError: null,
+  loadError: null,
+  studioTheme: savedStudioTheme,
+  wsState: "closed",
+
+  bootstrap: null,
+  activeTab: "design",
+  dataSubTab: "users",
+
+  mobilePane: "chat",
+  mobilePreviewUnread: false,
+  viewport: "desktop",
+  previewRoute: "/",
+  previewNonce: 0,
+  pickerEnabled: false,
+  selectedElement: null,
+  chatPending: false,
+  activeRunId: null,
+  healthPopoverOpen: false,
+
+  appearanceOpen: false,
+  draftTheme: normalizeThemeTokens(THEME_PRESETS.clean),
+  appearanceSaving: false,
+
+  dataLoaded: false,
+  dataLoading: false,
+  tables: [],
+  selectedTable: "",
+  tableSearch: "",
+  tableRows: [],
+  tableTotal: 0,
+  editingRowPk: null,
+  editingRowDraft: {},
+  users: [],
+  userSearch: "",
+  mailLogs: [],
+
+  draftSitePassword: "",
+  draftSecretName: "ANTHROPIC_API_KEY",
+  draftSecretValue: "",
+  installingCliId: null,
+
+  obAdapter: "opencode",
+  obProvider: "anthropic",
+  obApiKey: "",
+  obSiteName: "My ALOHA Site",
+  obStarterId: "portal-auth",
+  obIdea: "Member workspace with authentication, roles, personal projects, tasks, and admin announcements.",
+  obAccessMode: "only_me",
+  obMailEnabled: true,
+  obSubmitting: false,
+
+  expertOpen: false,
+  expertTab: "files",
+  files: [],
+  filesLoaded: false,
+  activeFilePath: "",
+  activeFileContent: "",
+  activeFileDirty: false,
+  fileSaving: false,
+  gateResult: null,
+  diffSha: "",
+  diffText: "",
+  diffLoading: false,
+  cliLogs: [],
+  errorEvents: [],
+  drillRunning: false,
+
+  modal: { kind: "none" },
+  toasts: []
+};
+
+document.documentElement.setAttribute("data-studio-theme", state.studioTheme);
+
+let nextToastId = 1;
+let wsClient: StudioSocketClient | null = null;
+let lastPreviewIframeSrc = "";
+
+function addToast(message: string, kind: ToastItem["kind"] = "info"): void {
+  const id = nextToastId++;
+  state.toasts.push({ id, kind, message });
+  renderToasts();
+  window.setTimeout(() => {
+    state.toasts = state.toasts.filter((t) => t.id !== id);
+    renderToasts();
+  }, 4200);
+}
+
+// ==================== IFRAME POSTMESSAGE BRIDGE ====================
+
+function getPreviewIframe(): HTMLIFrameElement | null {
+  return document.getElementById("preview-iframe") as HTMLIFrameElement | null;
+}
+
+function getExpectedLiveOrigin(): string | null {
+  const liveUrl = state.bootstrap?.liveUrl;
+  if (!liveUrl) return null;
+  try {
+    const parsed = new URL(liveUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    return parsed.origin === "null" ? null : parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function postToPreviewIframe(payload: unknown): void {
+  const iframe = getPreviewIframe();
+  const expectedOrigin = getExpectedLiveOrigin();
+  if (!iframe?.contentWindow || expectedOrigin === null) return;
+  try {
+    iframe.contentWindow.postMessage(payload, expectedOrigin);
+  } catch {
+    // ignore cross-origin postMessage errors if frame is navigating
+  }
+}
+
+function sendPickerStateToIframe(): void {
+  postToPreviewIframe({
+    type: "aloha:toggle-picker",
+    enabled: state.pickerEnabled
+  });
+}
+
+function sendLiveThemeToIframe(tokens: ThemeTokens): void {
+  postToPreviewIframe({
+    type: "aloha:preview-theme",
+    tokens,
+    css: renderThemeCss(tokens)
+  });
+}
+
+function reloadPreviewIframe(): void {
+  state.previewNonce += 1;
+  syncPreviewIframeSrc(true);
+}
+
+function syncPreviewIframeSrc(forceReload = false): void {
+  const iframe = getPreviewIframe();
+  const b = state.bootstrap;
+  if (!iframe || !b) return;
+  const target = buildPreviewIframeUrl(b.previewUrl, state.previewRoute, b.previewToken);
+  const urlWithNonce = forceReload
+    ? `${target}${target.includes("?") ? "&" : "?"}_r=${state.previewNonce}`
+    : target;
+
+  if (forceReload || lastPreviewIframeSrc !== target) {
+    lastPreviewIframeSrc = target;
+    iframe.src = urlWithNonce;
+  }
+}
+
+function extractSelectedElement(raw: unknown): SelectedElementContext | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const obj = raw as Record<string, unknown>;
+  const source =
+    typeof obj.element === "object" && obj.element !== null
+      ? (obj.element as Record<string, unknown>)
+      : obj;
+
+  const label = typeof source.label === "string" ? source.label.trim() : "";
+  const selector = typeof source.selector === "string" ? source.selector.trim() : "";
+  if (!label && !selector) return null;
+
+  return {
+    label: label || selector || "Selected Element",
+    selector: selector || "*",
+    route: typeof source.route === "string" && source.route.trim() ? source.route.trim() : state.previewRoute,
+    tagName: typeof source.tagName === "string" ? source.tagName : "div",
+    textSnippet: typeof source.textSnippet === "string" ? source.textSnippet.slice(0, 180) : "",
+    htmlSnippet: typeof source.htmlSnippet === "string" ? source.htmlSnippet.slice(0, 400) : ""
+  };
+}
+
+window.addEventListener("message", (event: MessageEvent) => {
+  const iframe = getPreviewIframe();
+  if (!iframe || event.source !== iframe.contentWindow) return;
+  const expectedOrigin = getExpectedLiveOrigin();
+  if (expectedOrigin === null || event.origin !== expectedOrigin) return;
+  if (typeof event.data !== "object" || event.data === null) return;
+  const data = event.data as Record<string, unknown>;
+
+  if (data.type === "aloha:element-selected") {
+    const selected = extractSelectedElement(data);
+    if (!selected) return;
+    state.selectedElement = selected;
+    state.pickerEnabled = false;
+    sendPickerStateToIframe();
+
+    if (window.innerWidth < 768) {
+      state.mobilePane = "chat";
+      renderMobilePaneSwitch();
+    }
+    renderPreviewToolbar();
+    renderComposerSelectionChip();
+    addToast(`Selected "${selected.label}"`, "info");
+
+    const input = document.getElementById("chat-input") as HTMLTextAreaElement | null;
+    input?.focus();
+    return;
+  }
+
+  if (data.type === "aloha:route-changed" && typeof data.route === "string") {
+    state.previewRoute = data.route;
+    const routeInput = document.getElementById("preview-route-input") as HTMLInputElement | null;
+    if (routeInput && document.activeElement !== routeInput) {
+      routeInput.value = data.route;
+    }
+    return;
+  }
+
+  if (data.type === "aloha:ready") {
+    if (state.pickerEnabled) {
+      sendPickerStateToIframe();
+    }
+    if (state.appearanceOpen) {
+      sendLiveThemeToIframe(state.draftTheme);
+    }
+  }
+});
+
+// ==================== BOOTSTRAP & WEBSOCKET ====================
+
+async function loadBootstrap(): Promise<void> {
+  state.phase = "loading";
+  state.authError = null;
+  state.loadError = null;
+  renderRoot();
+
+  try {
+    const payload = await studioApi.bootstrap();
+    applyBootstrapPayload(payload);
+    state.phase = "ready";
+    if (!payload.config.onboarded && state.modal.kind === "none") {
+      state.obSiteName = payload.config.siteName || "My ALOHA Site";
+      state.obAdapter = payload.config.agentConfig.adapter;
+      state.obProvider = payload.config.agentConfig.provider;
+      state.obAccessMode = payload.config.accessMode;
+      state.obMailEnabled = payload.config.mailEnabled;
+      state.modal = { kind: "onboarding", step: 1 };
+    }
+    renderRoot();
+    connectWebSocket();
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      state.phase = "unauthenticated";
+      state.authError = (err.details as AuthErrorDetails | null) ?? {};
+      wsClient?.disconnect();
+      renderRoot();
+      return;
+    }
+    state.phase = "error";
+    state.loadError = err instanceof Error ? err.message : "Failed to connect to ALOHA Studio.";
+    renderRoot();
+  }
+}
+
+function applyBootstrapPayload(payload: StudioBootstrapPayload): void {
+  state.bootstrap = payload;
+  state.draftTheme = normalizeThemeTokens(payload.theme);
+}
+
+function connectWebSocket(): void {
+  if (!wsClient) {
+    wsClient = new StudioSocketClient(handleWsEvent, (connState) => {
+      state.wsState = connState;
+      const dot = document.getElementById("ws-status-dot");
+      if (dot) {
+        dot.className = `ws-dot is-${connState}`;
+        dot.title = `Realtime connection: ${connState}`;
+      }
+    });
+  }
+  wsClient.connect();
+}
+
+function upsertById<T extends { id: string }>(arr: T[], item: T): T[] {
+  const idx = arr.findIndex((x) => x.id === item.id);
+  if (idx >= 0) {
+    const copy = arr.slice();
+    copy[idx] = item;
+    return copy;
+  }
+  return [...arr, item];
+}
+
+function handleWsEvent(event: StudioWsEvent): void {
+  const b = state.bootstrap;
+  if (!b) return;
+
+  switch (event.type) {
+    case "bootstrap":
+      applyBootstrapPayload(event.bootstrap);
+      renderRoot();
+      break;
+    case "health":
+      b.health = event.health;
+      renderTopbar();
+      break;
+    case "budget":
+      b.budget = event.budget;
+      renderTopbar();
+      if (state.activeTab === "settings") renderMainBody();
+      break;
+    case "config":
+      b.config = event.config;
+      renderTopbar();
+      renderPreviewToolbar();
+      if (state.activeTab === "settings") renderMainBody();
+      break;
+    case "theme":
+      b.theme = normalizeThemeTokens(event.theme);
+      if (!state.appearanceOpen) {
+        state.draftTheme = b.theme;
+      }
+      renderPreviewChrome();
+      break;
+    case "card":
+      b.cards = upsertById(b.cards, event.card);
+      if (state.activeTab === "design") renderChatFeed();
+      if (state.expertOpen && state.expertTab === "logs") renderExpertBody();
+      break;
+    case "chat":
+      b.messages = upsertById(b.messages, event.message);
+      if (event.message.role === "assistant") {
+        state.chatPending = false;
+        state.activeRunId = null;
+      }
+      if (state.activeTab === "design") renderChatFeed();
+      break;
+    case "checkpoint": {
+      const exists = b.checkpoints.some((c) => c.sha === event.checkpoint.sha);
+      b.checkpoints = exists
+        ? b.checkpoints.map((c) => (c.sha === event.checkpoint.sha ? event.checkpoint : c))
+        : [event.checkpoint, ...b.checkpoints];
+      if (state.activeTab === "history") renderMainBody();
+      break;
+    }
+    case "cli": {
+      const prefix = event.stream === "stderr" ? "[stderr] " : "";
+      state.cliLogs.push(`${prefix}${event.line}`);
+      if (state.cliLogs.length > 500) {
+        state.cliLogs = state.cliLogs.slice(-400);
+      }
+      if (state.expertOpen && state.expertTab === "logs") {
+        const streamEl = document.getElementById("expert-cli-stream");
+        if (streamEl) {
+          streamEl.textContent = state.cliLogs.join("\n");
+          streamEl.scrollTop = streamEl.scrollHeight;
+        }
+      }
+      break;
+    }
+    case "run_start":
+      state.activeRunId = event.runId || "active";
+      state.chatPending = true;
+      if (state.activeTab === "design") renderChatFeed();
+      break;
+    case "run_end":
+      state.activeRunId = null;
+      state.chatPending = false;
+      if (state.mobilePane === "chat" && window.innerWidth < 768) {
+        state.mobilePreviewUnread = true;
+        renderMobilePaneSwitch();
+      }
+      if (state.activeTab === "design") renderChatFeed();
+      break;
+    case "preview_reload":
+      if (event.route) state.previewRoute = event.route;
+      if (state.mobilePane === "chat" && window.innerWidth < 768) {
+        state.mobilePreviewUnread = true;
+        renderMobilePaneSwitch();
+      }
+      reloadPreviewIframe();
+      break;
+    case "error_event": {
+      const idx = state.errorEvents.findIndex((e) => e.id === event.event.id);
+      if (idx >= 0) {
+        state.errorEvents[idx] = event.event;
+      } else {
+        state.errorEvents.unshift(event.event);
+      }
+      if (state.expertOpen && state.expertTab === "logs") renderExpertBody();
+      break;
+    }
+    case "mail":
+      state.mailLogs = upsertById([event.mail, ...state.mailLogs.filter((m) => m.id !== event.mail.id)], event.mail);
+      if (state.activeTab === "data" && state.dataSubTab === "mail") {
+        renderMainBody();
+      }
+      break;
+  }
+}
+
+// ==================== TOP-LEVEL RENDER ORCHESTRATION ====================
+
+function getAppRoot(): HTMLElement {
+  const el = document.getElementById("app");
+  if (!el) throw new Error("Missing #app mount point");
+  return el;
+}
+
+function renderRoot(): void {
+  const app = getAppRoot();
+
+  if (state.phase === "loading") {
+    app.innerHTML = `
+      <div class="boot-screen">
+        <div class="boot-card">
+          <div class="brand-mark" aria-hidden="true">A</div>
+          <div class="boot-title">ALOHA Studio</div>
+          <div class="boot-subtitle">Connecting to your workspace…</div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  if (state.phase === "unauthenticated") {
+    renderAuthScreen(app);
+    return;
+  }
+
+  if (state.phase === "error") {
+    app.innerHTML = `
+      <div class="auth-screen">
+        <div class="auth-card">
+          <div class="brand-mark" aria-hidden="true">A</div>
+          <div>
+            <h1 class="page-title">Could not load ALOHA Studio</h1>
+            <p class="page-subtitle">${escapeHtml(state.loadError || "Unexpected server error")}</p>
+          </div>
+          <button id="btn-retry-bootstrap" class="btn btn-primary">
+            ${icon("refresh", 14)}
+            Retry Connection
+          </button>
+        </div>
+      </div>
+    `;
+    document.getElementById("btn-retry-bootstrap")?.addEventListener("click", () => {
+      void loadBootstrap();
+    });
+    return;
+  }
+
+  if (!document.getElementById("studio-workspace-shell")) {
+    app.innerHTML = `
+      <div id="studio-workspace-shell" class="studio-shell">
+        <header id="topbar-root" class="topbar"></header>
+        <main id="main-root" class="studio-main"></main>
+        <div id="drawer-root"></div>
+        <div id="expert-root"></div>
+        <div id="modal-root"></div>
+        <div id="toast-root" class="toast-stack" aria-live="polite"></div>
+      </div>
+    `;
+  }
+
+  renderTopbar();
+  renderMainBody();
+  renderAppearanceDrawer();
+  renderExpertDrawer();
+  renderModal();
+  renderToasts();
+}
+
+// ==================== AUTH SIGN-IN SCREEN ====================
+
+function renderAuthScreen(container: HTMLElement): void {
+  const auth = state.authError ?? {};
+  const oidcUrl = safeUrl(auth.oidcLoginUrl || "/auth/login", "/auth/login");
+  const showOidc = auth.oidcEnabled === true || auth.authMode === "oidc";
+  const showDev = auth.devLoginEnabled !== false;
+
+  container.innerHTML = `
+    <div class="auth-screen">
+      <div class="auth-card">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div class="brand-mark" aria-hidden="true">A</div>
+            <div>
+              <h1 class="page-title" style="font-size:16px;">ALOHA Studio</h1>
+              <p class="page-subtitle">Sign in to manage your live site</p>
+            </div>
+          </div>
+          <button id="auth-theme-toggle" class="btn btn-ghost btn-icon" title="Toggle Studio theme" aria-label="Toggle Studio theme">
+            ${icon(state.studioTheme === "dark" ? "sun" : "moon", 16)}
+          </button>
+        </div>
+
+        ${auth.message ? `<div class="pill pill-warning">${icon("alert-triangle", 13)} ${escapeHtml(auth.message)}</div>` : ""}
+
+        ${
+          showOidc
+            ? `
+          <a href="${escapeHtml(oidcUrl)}" class="btn btn-primary" style="width:100%;padding:9px 14px;">
+            ${icon("shield", 15)}
+            Sign in with Cloudron
+          </a>
+        `
+            : ""
+        }
+
+        ${
+          showOidc && showDev
+            ? `<div style="text-align:center;font-size:11.5px;color:var(--ink-muted);">or local development sign-in</div>`
+            : ""
+        }
+
+        ${
+          showDev
+            ? `
+          <form id="dev-login-form" style="display:flex;flex-direction:column;gap:12px;">
+            <label class="field">
+              <span class="field-label">Username</span>
+              <input id="dev-username" class="input" type="text" value="admin" required autocomplete="username" />
+            </label>
+            <label class="field">
+              <span class="field-label">Display Name</span>
+              <input id="dev-name" class="input" type="text" value="Studio Owner" autocomplete="name" />
+            </label>
+            <label class="field">
+              <span class="field-label">Password / Dev Token (if configured)</span>
+              <input id="dev-password" class="input" type="password" placeholder="Optional in local dev" autocomplete="current-password" />
+            </label>
+            <div id="dev-login-error" class="pill pill-danger" style="display:none;"></div>
+            <button id="dev-login-submit" type="submit" class="btn ${showOidc ? "" : "btn-primary"}" style="width:100%;padding:9px 14px;">
+              ${icon("key", 14)}
+              Sign In to Studio
+            </button>
+          </form>
+        `
+            : ""
+        }
+      </div>
+    </div>
+  `;
+
+  document.getElementById("auth-theme-toggle")?.addEventListener("click", toggleStudioTheme);
+  document.getElementById("dev-login-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const username = (document.getElementById("dev-username") as HTMLInputElement).value.trim() || "admin";
+    const name = (document.getElementById("dev-name") as HTMLInputElement).value.trim() || username;
+    const password = (document.getElementById("dev-password") as HTMLInputElement).value;
+    const errEl = document.getElementById("dev-login-error") as HTMLElement;
+    const submitBtn = document.getElementById("dev-login-submit") as HTMLButtonElement;
+
+    errEl.style.display = "none";
+    submitBtn.disabled = true;
+    try {
+      await studioApi.devLogin({ username, name, password: password || undefined });
+      await loadBootstrap();
+    } catch (err) {
+      errEl.textContent = err instanceof Error ? err.message : "Sign-in failed.";
+      errEl.style.display = "inline-flex";
+      submitBtn.disabled = false;
+    }
+  });
+}
+
+// ==================== TOPBAR ====================
+
+function renderTopbar(): void {
+  const root = document.getElementById("topbar-root");
+  const b = state.bootstrap;
+  if (!root || !b) return;
+
+  const { config, health, budget } = b;
+  const liveHref = safeUrl(config.liveOriginUrl || b.liveUrl, "/");
+  const liveLabel = liveHref.replace(/^https?:\/\//, "").replace(/\/$/, "") || "live";
+  const pendingCount = health.pendingPublishCount ?? 0;
+  const isSafePublish = config.publishMode === "safe";
+
+  const healthDotClass = `health-dot is-${escapeHtml(health.state)}`;
+  const healthShortLabel =
+    health.state === "healthy"
+      ? "All good"
+      : health.state === "healing"
+        ? "Self-healing…"
+        : health.state === "reviewing"
+          ? "Checking…"
+          : health.state === "rolled_back"
+            ? "Auto-rolled back"
+            : "Issue found";
+
+  root.innerHTML = `
+    <div class="topbar-left">
+      <div class="brand-mark" aria-hidden="true">A</div>
+      <div class="site-meta">
+        <div class="site-title-row">
+          <span class="site-name">${escapeHtml(config.siteName)}</span>
+          <a href="${escapeHtml(liveHref)}" target="_blank" rel="noopener noreferrer" class="live-link-pill" title="Open live site in new tab">
+            <span>${escapeHtml(liveLabel)}</span>
+            ${icon("external-link", 11)}
+          </a>
+        </div>
+        <div class="site-subline">
+          <span id="ws-status-dot" class="ws-dot is-${escapeHtml(state.wsState)}" title="Realtime connection: ${escapeHtml(state.wsState)}"></span>
+          <span>${escapeHtml(config.agentConfig.adapter)} · ${escapeHtml(config.agentConfig.builderModel)}</span>
+          <span>·</span>
+          <span class="tabular">Today ${escapeHtml(formatUsd(budget.todayUsd))} / ${escapeHtml(formatUsd(budget.dailyCapUsd))}</span>
+        </div>
+      </div>
+    </div>
+
+    <nav class="primary-nav" role="tablist" aria-label="Studio Sections">
+      <button class="nav-tab ${state.activeTab === "design" ? "is-active" : ""}" data-nav-tab="design" role="tab" aria-selected="${state.activeTab === "design"}">
+        ${icon("sparkles", 14)}
+        <span>Design</span>
+      </button>
+      <button class="nav-tab ${state.activeTab === "data" ? "is-active" : ""}" data-nav-tab="data" role="tab" aria-selected="${state.activeTab === "data"}">
+        ${icon("table", 14)}
+        <span>Data, Users &amp; Mail</span>
+      </button>
+      <button class="nav-tab ${state.activeTab === "history" ? "is-active" : ""}" data-nav-tab="history" role="tab" aria-selected="${state.activeTab === "history"}">
+        ${icon("clock", 14)}
+        <span>Time Machine</span>
+      </button>
+      <button class="nav-tab ${state.activeTab === "settings" ? "is-active" : ""}" data-nav-tab="settings" role="tab" aria-selected="${state.activeTab === "settings"}">
+        ${icon("share", 14)}
+        <span>Share &amp; AI</span>
+      </button>
+    </nav>
+
+    <div class="topbar-right">
+      <button id="btn-studio-theme" class="btn btn-ghost btn-icon" title="Switch Studio light/dark theme" aria-label="Toggle Studio theme">
+        ${icon(state.studioTheme === "dark" ? "sun" : "moon", 15)}
+      </button>
+
+      <div class="health-wrap">
+        <button id="btn-health-pill" class="health-pill" aria-expanded="${state.healthPopoverOpen}" title="${escapeHtml(health.detail)}">
+          <span class="${healthDotClass}"></span>
+          <span class="health-label">${escapeHtml(healthShortLabel)}</span>
+        </button>
+        ${state.healthPopoverOpen ? renderHealthPopoverHtml(health) : ""}
+      </div>
+
+      ${
+        isSafePublish
+          ? `
+        <button id="btn-publish" class="btn ${pendingCount > 0 ? "btn-primary" : ""}" title="${pendingCount > 0 ? "Publish preview changes to live site" : "Live site is up to date"}">
+          ${icon(pendingCount > 0 ? "rocket" : "check", 14)}
+          <span>${pendingCount > 0 ? "Publish" : "Published"}</span>
+          ${pendingCount > 0 ? `<span class="count-pill">${escapeHtml(pendingCount)}</span>` : ""}
+        </button>
+      `
+          : `
+        <span class="turbo-pill" title="Edits go live immediately after the syntax & security gate">
+          ${icon("zap", 13)}
+          <span class="btn-label-desktop">Instant Live</span>
+        </span>
+      `
+      }
+
+      <button id="btn-expert-toggle" class="btn ${state.expertOpen ? "is-active" : ""}" title="Expert Mode: code editor, diffs & CLI stream">
+        ${icon("code", 14)}
+        <span class="btn-label-desktop">Expert</span>
+      </button>
+
+      <button id="btn-logout" class="btn btn-ghost btn-icon" title="Sign out (${escapeHtml(b.user.name)})" aria-label="Sign out">
+        ${icon("log-out", 15)}
+      </button>
+    </div>
+  `;
+
+  root.querySelectorAll<HTMLButtonElement>("[data-nav-tab]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.navTab as PrimaryTab;
+      switchPrimaryTab(target);
+    });
+  });
+
+  document.getElementById("btn-studio-theme")?.addEventListener("click", toggleStudioTheme);
+
+  document.getElementById("btn-health-pill")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    state.healthPopoverOpen = !state.healthPopoverOpen;
+    renderTopbar();
+  });
+
+  document.getElementById("btn-health-close")?.addEventListener("click", () => {
+    state.healthPopoverOpen = false;
+    renderTopbar();
+  });
+
+  document.getElementById("btn-health-fix-chat")?.addEventListener("click", () => {
+    state.healthPopoverOpen = false;
+    switchPrimaryTab("design");
+    const tripped = health.circuitTrippedFingerprints.join(", ");
+    const input = document.getElementById("chat-input") as HTMLTextAreaElement | null;
+    if (input) {
+      input.value = tripped
+        ? `Please investigate the issue that caused an automatic rollback (${tripped}) and fix it safely.`
+        : "Please check the latest error and help fix it safely.";
+      input.focus();
+    }
+    renderTopbar();
+  });
+
+  document.getElementById("btn-publish")?.addEventListener("click", async () => {
+    const btn = document.getElementById("btn-publish") as HTMLButtonElement | null;
+    if (btn) btn.disabled = true;
+    try {
+      const res = await studioApi.publish();
+      if (state.bootstrap) {
+        if (res.config) state.bootstrap.config = res.config;
+        if (res.health) state.bootstrap.health = res.health;
+        if (res.checkpoints) state.bootstrap.checkpoints = res.checkpoints;
+        if (!res.health) state.bootstrap.health.pendingPublishCount = 0;
+      }
+      addToast("Published latest version to visitors.", "success");
+      renderTopbar();
+      if (state.activeTab === "history") renderMainBody();
+      if (state.activeTab === "design") renderPreviewToolbar();
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Publish failed.", "danger");
+      if (btn) btn.disabled = false;
+    }
+  });
+
+  document.getElementById("btn-expert-toggle")?.addEventListener("click", () => {
+    void toggleExpertDrawer();
+  });
+
+  document.getElementById("btn-logout")?.addEventListener("click", async () => {
+    try {
+      await studioApi.logout();
+    } catch {
+      // reload bootstrap to trigger clean 401 screen
+    }
+    wsClient?.disconnect();
+    await loadBootstrap();
+  });
+}
+
+function renderHealthPopoverHtml(health: HealthStatus): string {
+  const tripped = health.circuitTrippedFingerprints ?? [];
+  return `
+    <div class="health-popover" role="dialog" aria-label="Site Health Details">
+      <div class="health-popover-head">
+        <div class="health-popover-title">
+          <span class="health-dot is-${escapeHtml(health.state)}"></span>
+          <span>${escapeHtml(health.label)}</span>
+        </div>
+        <button id="btn-health-close" class="btn btn-ghost btn-icon btn-sm" aria-label="Close health details">
+          ${icon("x", 14)}
+        </button>
+      </div>
+      <div style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(health.detail)}</div>
+      <div class="health-metrics">
+        <div class="health-metric">
+          <div class="health-metric-label">Open errors</div>
+          <div class="health-metric-val tabular">${escapeHtml(health.openErrorsCount)}</div>
+        </div>
+        <div class="health-metric">
+          <div class="health-metric-label">Last self-heal</div>
+          <div class="health-metric-val tabular">${escapeHtml(formatTimeShort(health.lastHealAt))}</div>
+        </div>
+      </div>
+      ${
+        health.lastReviewSummary
+          ? `<div style="font-size:12px;padding:8px 10px;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);">
+              <strong>Security check:</strong> ${escapeHtml(health.lastReviewSummary)}
+            </div>`
+          : ""
+      }
+      ${
+        tripped.length > 0 || health.state === "rolled_back" || health.state === "error"
+          ? `
+        <div style="display:flex;flex-direction:column;gap:8px;padding-top:4px;">
+          ${
+            tripped.length > 0
+              ? `<div style="font-size:11.5px;color:var(--danger);">Circuit breaker paused auto-heal for: <code class="mono">${escapeHtml(tripped.join(", "))}</code></div>`
+              : ""
+          }
+          <button id="btn-health-fix-chat" class="btn btn-primary btn-sm">
+            ${icon("sparkles", 13)}
+            Fix together in chat
+          </button>
+        </div>
+      `
+          : ""
+      }
+    </div>
+  `;
+}
+
+function toggleStudioTheme(): void {
+  state.studioTheme = state.studioTheme === "dark" ? "light" : "dark";
+  document.documentElement.setAttribute("data-studio-theme", state.studioTheme);
+  localStorage.setItem("aloha_studio_theme", state.studioTheme);
+  if (state.phase === "ready") renderTopbar();
+  else renderRoot();
+}
+
+function switchPrimaryTab(tab: PrimaryTab): void {
+  if (state.activeTab === tab) return;
+  state.activeTab = tab;
+  if (tab !== "design") {
+    lastPreviewIframeSrc = "";
+  }
+  renderTopbar();
+  renderMainBody();
+  if (tab === "data" && !state.dataLoading) {
+    void refreshDataTab();
+  }
+}
+
+// ==================== MAIN BODY DISPATCHER ====================
+
+function renderMainBody(): void {
+  const main = document.getElementById("main-root");
+  if (!main || !state.bootstrap) return;
+
+  if (state.activeTab === "design") {
+    renderDesignTab(main);
+  } else if (state.activeTab === "data") {
+    renderDataTab(main);
+  } else if (state.activeTab === "history") {
+    renderTimeMachineTab(main);
+  } else {
+    renderShareAiTab(main);
+  }
+}
+
+// ==================== TAB 1: DESIGN (CHAT + LIVE PREVIEW) ====================
+
+function renderDesignTab(main: HTMLElement): void {
+  if (!document.getElementById("design-split-root")) {
+    main.innerHTML = `
+      <div id="mobile-pane-switch" class="mobile-pane-switch"></div>
+      <div id="design-split-root" class="design-split" data-mobile-pane="${escapeHtml(state.mobilePane)}">
+        <section class="chat-pane" aria-label="Design Chat">
+          <div id="chat-feed" class="chat-feed"></div>
+          <div id="quick-prompts-bar" class="quick-prompts">
+            <button type="button" class="quick-chip" data-quick-prompt="Refine spacing, typography, and card alignment">Polish layout</button>
+            <button type="button" class="quick-chip" data-quick-prompt="Add an instant search filter bar">Add search filter</button>
+            <button type="button" class="quick-chip" data-quick-prompt="Send an automatic confirmation email when someone submits the form">Email confirmation</button>
+            <button type="button" class="quick-chip" data-quick-prompt="Add a CSV download button for this data">Add CSV export</button>
+          </div>
+          <div class="composer-box">
+            <div id="composer-chip-slot"></div>
+            <form id="chat-form" class="composer-form">
+              <textarea id="chat-input" class="composer-input" rows="2" placeholder="Describe a change in plain language…"></textarea>
+              <button id="chat-send-btn" type="submit" class="btn btn-primary" style="height:40px;padding:0 14px;">
+                ${icon("send", 14)}
+                <span>Send</span>
+              </button>
+            </form>
+            <div class="composer-hint">
+              <span>Press Enter to send · Shift+Enter for new line</span>
+              <span class="tabular">Cost tracked live</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="preview-pane" aria-label="Live App Preview">
+          <div id="preview-toolbar-root" class="preview-toolbar"></div>
+          <div id="picker-banner-root"></div>
+          <div class="preview-stage">
+            <div id="preview-device-frame" class="preview-device vp-${escapeHtml(state.viewport)}">
+              <div id="preview-chrome-root" class="preview-chrome"></div>
+              <iframe id="preview-iframe" class="preview-iframe" title="Live ALOHA App Preview" sandbox="allow-scripts allow-forms allow-same-origin allow-popups"></iframe>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+
+    main.querySelectorAll<HTMLButtonElement>("[data-quick-prompt]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const prompt = btn.dataset.quickPrompt ?? "";
+        const input = document.getElementById("chat-input") as HTMLTextAreaElement | null;
+        if (input) {
+          input.value = prompt;
+          input.focus();
+        }
+      });
+    });
+
+    const inputEl = document.getElementById("chat-input") as HTMLTextAreaElement | null;
+    inputEl?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        void submitChatForm();
+      }
+    });
+
+    document.getElementById("chat-form")?.addEventListener("submit", (e) => {
+      e.preventDefault();
+      void submitChatForm();
+    });
+
+    document.getElementById("preview-iframe")?.addEventListener("load", () => {
+      if (state.pickerEnabled) {
+        sendPickerStateToIframe();
+      }
+      if (state.appearanceOpen) {
+        sendLiveThemeToIframe(state.draftTheme);
+      }
+    });
+  }
+
+  renderMobilePaneSwitch();
+  renderChatFeed();
+  renderComposerSelectionChip();
+  renderPreviewToolbar();
+  renderPreviewChrome();
+  syncPreviewIframeSrc(false);
+}
+
+function renderMobilePaneSwitch(): void {
+  const switchEl = document.getElementById("mobile-pane-switch");
+  const splitEl = document.getElementById("design-split-root");
+  if (!switchEl || !splitEl) return;
+
+  splitEl.setAttribute("data-mobile-pane", state.mobilePane);
+  switchEl.innerHTML = `
+    <button id="mob-btn-chat" type="button" class="mobile-pane-btn ${state.mobilePane === "chat" ? "is-active" : ""}">
+      ${icon("sparkles", 14)}
+      <span>Chat</span>
+    </button>
+    <button id="mob-btn-preview" type="button" class="mobile-pane-btn ${state.mobilePane === "preview" ? "is-active" : ""}">
+      ${icon("eye", 14)}
+      <span>Live App</span>
+      ${state.mobilePreviewUnread ? '<span class="unread-dot" aria-label="Updated"></span>' : ""}
+    </button>
+  `;
+
+  document.getElementById("mob-btn-chat")?.addEventListener("click", () => {
+    state.mobilePane = "chat";
+    renderMobilePaneSwitch();
+  });
+  document.getElementById("mob-btn-preview")?.addEventListener("click", () => {
+    state.mobilePane = "preview";
+    state.mobilePreviewUnread = false;
+    renderMobilePaneSwitch();
+  });
+}
+
+function activityIconForKind(kind: ActivityCard["kind"]): IconName {
+  switch (kind) {
+    case "file":
+      return "file";
+    case "gate":
+    case "review":
+      return "shield";
+    case "heal":
+      return "heart-pulse";
+    case "rollback":
+    case "error":
+      return "alert-triangle";
+    case "checkpoint":
+      return "clock";
+    default:
+      return "sparkles";
+  }
+}
+
+function renderActivityGroupHtml(cards: ActivityCard[]): string {
+  if (cards.length === 0) return "";
+  return `
+    <div class="activity-group">
+      ${cards
+        .map(
+          (card) => `
+        <div class="activity-item">
+          <div class="activity-main">
+            <span class="activity-icon is-${escapeHtml(card.kind)}">${icon(activityIconForKind(card.kind), 13)}</span>
+            <div style="min-width:0;">
+              <div class="activity-title">${escapeHtml(card.title)}</div>
+              ${card.detail ? `<div class="activity-detail">${escapeHtml(card.detail)}</div>` : ""}
+            </div>
+          </div>
+          <span class="activity-time tabular">${escapeHtml(formatTimeShort(card.timestamp))}</span>
+        </div>
+      `
+        )
+        .join("")}
+    </div>
+  `;
+}
+
+function renderChatFeed(): void {
+  const feed = document.getElementById("chat-feed");
+  const b = state.bootstrap;
+  if (!feed || !b) return;
+
+  const wasNearBottom = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 70;
+  const messages = b.messages ?? [];
+  const cards = b.cards ?? [];
+
+  const cardsByRun = new Map<string, ActivityCard[]>();
+  const orphanCards: ActivityCard[] = [];
+  const attachedRunIds = new Set<string>();
+
+  for (const card of cards) {
+    if (card.runId) {
+      const list = cardsByRun.get(card.runId) ?? [];
+      list.push(card);
+      cardsByRun.set(card.runId, list);
+    } else {
+      orphanCards.push(card);
+    }
+  }
+
+  if (messages.length === 0 && cards.length === 0) {
+    feed.innerHTML = `
+      <div class="chat-empty">
+        <div class="pill pill-accent">${icon("sparkles", 13)} Ready to build</div>
+        <div style="font-weight:600;color:var(--ink);">Describe what you want to add or change</div>
+        <div style="max-width:290px;">Or enable <strong>Click-to-Edit</strong> in the preview toolbar to pick any element on your page.</div>
+      </div>
+    `;
+    return;
+  }
+
+  const parts: string[] = [];
+
+  for (const msg of messages) {
+    if (msg.role === "user") {
+      parts.push(`
+        <div class="msg-user">
+          ${
+            msg.selectedElement
+              ? `<div class="msg-user-ctx">${icon("mouse-pointer", 11)} <span>${escapeHtml(msg.selectedElement.label)}</span></div>`
+              : ""
+          }
+          <div>${formatSafeRichText(msg.content)}</div>
+        </div>
+      `);
+      if (msg.runId && cardsByRun.has(msg.runId) && !attachedRunIds.has(msg.runId)) {
+        const hasAssistantForRun = messages.some((m) => m.role === "assistant" && m.runId === msg.runId);
+        if (!hasAssistantForRun) {
+          parts.push(renderActivityGroupHtml(cardsByRun.get(msg.runId)!));
+          attachedRunIds.add(msg.runId);
+        }
+      }
+      continue;
+    }
+
+    if (msg.role === "system") {
+      parts.push(`<div class="msg-system">${formatSafeRichText(msg.content)}</div>`);
+      continue;
+    }
+
+    const runCards = msg.runId && !attachedRunIds.has(msg.runId) ? cardsByRun.get(msg.runId) ?? [] : [];
+    if (msg.runId) attachedRunIds.add(msg.runId);
+
+    parts.push(`
+      <article class="msg-assistant">
+        <div class="msg-meta">
+          <span class="msg-author">${icon("sparkles", 13)} ALOHA Assistant</span>
+          <span class="msg-meta-right">
+            ${msg.costUsd !== undefined && msg.costUsd > 0 ? `<span class="cost-badge">~${escapeHtml(formatUsd(msg.costUsd))}</span>` : ""}
+            <span class="timestamp">${escapeHtml(formatTimeShort(msg.createdAt))}</span>
+          </span>
+        </div>
+        <div class="msg-body">${formatSafeRichText(msg.content)}</div>
+        ${runCards.length > 0 ? renderActivityGroupHtml(runCards) : ""}
+        ${
+          msg.commitSha
+            ? `<div class="msg-footer">
+                <button type="button" class="btn btn-sm" data-inspect-sha="${escapeHtml(msg.commitSha)}">
+                  ${icon("code", 12)}
+                  <span class="sha-badge">${escapeHtml(msg.commitSha.slice(0, 7))}</span>
+                  <span>Inspect change</span>
+                </button>
+              </div>`
+            : ""
+        }
+      </article>
+    `);
+  }
+
+  for (const [runId, list] of cardsByRun.entries()) {
+    if (!attachedRunIds.has(runId)) {
+      parts.push(renderActivityGroupHtml(list));
+    }
+  }
+  if (orphanCards.length > 0) {
+    parts.push(renderActivityGroupHtml(orphanCards));
+  }
+
+  if (state.chatPending) {
+    parts.push(`
+      <div class="msg-system" style="display:flex;align-items:center;gap:8px;">
+        <span class="health-dot is-healing"></span>
+        <span>Working on your request…</span>
+      </div>
+    `);
+  }
+
+  feed.innerHTML = parts.join("");
+
+  feed.querySelectorAll<HTMLButtonElement>("[data-inspect-sha]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sha = btn.dataset.inspectSha ?? "";
+      if (sha) void openDiffInExpert(sha);
+    });
+  });
+
+  if (wasNearBottom || state.chatPending) {
+    feed.scrollTop = feed.scrollHeight;
+  }
+}
+
+function renderComposerSelectionChip(): void {
+  const slot = document.getElementById("composer-chip-slot");
+  if (!slot) return;
+  const sel = state.selectedElement;
+  if (!sel) {
+    slot.innerHTML = "";
+    return;
+  }
+  slot.innerHTML = `
+    <div class="selected-element-chip">
+      ${icon("mouse-pointer", 13)}
+      <span class="selected-element-text">${escapeHtml(sel.label)} · <span class="mono">${escapeHtml(sel.route)}</span></span>
+      <button id="btn-clear-selected-el" type="button" class="chip-clear-btn" aria-label="Remove selected element">
+        ${icon("x", 13)}
+      </button>
+    </div>
+  `;
+  document.getElementById("btn-clear-selected-el")?.addEventListener("click", () => {
+    state.selectedElement = null;
+    renderComposerSelectionChip();
+  });
+}
+
+async function submitChatForm(): Promise<void> {
+  const input = document.getElementById("chat-input") as HTMLTextAreaElement | null;
+  const sendBtn = document.getElementById("chat-send-btn") as HTMLButtonElement | null;
+  const b = state.bootstrap;
+  if (!input || !b || state.chatPending) return;
+
+  const text = input.value.trim();
+  if (!text) return;
+
+  const selectedElement = state.selectedElement;
+  const optimisticId = `local_${Date.now()}`;
+  const optimisticMsg: ChatMessageRecord = {
+    id: optimisticId,
+    role: "user",
+    content: text,
+    selectedElement,
+    createdAt: new Date().toISOString()
+  };
+
+  b.messages = [...b.messages, optimisticMsg];
+  input.value = "";
+  state.selectedElement = null;
+  state.chatPending = true;
+  if (sendBtn) sendBtn.disabled = true;
+  renderComposerSelectionChip();
+  renderChatFeed();
+
+  try {
+    const res = await studioApi.sendChat({ message: text, selectedElement });
+    if (res.userMessage) {
+      b.messages = b.messages.map((m) => (m.id === optimisticId ? res.userMessage! : m));
+    }
+    const reply = res.assistantMessage ?? res.message;
+    if (reply) {
+      b.messages = upsertById(b.messages, reply);
+    }
+    if (res.cards?.length) {
+      for (const c of res.cards) b.cards = upsertById(b.cards, c);
+    }
+    if (res.checkpoint) {
+      b.checkpoints = [res.checkpoint, ...b.checkpoints.filter((c) => c.sha !== res.checkpoint!.sha)];
+    }
+    if (res.health) b.health = res.health;
+    if (res.budget) b.budget = res.budget;
+    if (res.config) b.config = res.config;
+
+    state.chatPending = false;
+    renderTopbar();
+    renderChatFeed();
+    renderPreviewToolbar();
+    reloadPreviewIframe();
+    if (state.mobilePane === "chat" && window.innerWidth < 768) {
+      state.mobilePreviewUnread = true;
+      renderMobilePaneSwitch();
+    }
+  } catch (err) {
+    state.chatPending = false;
+    addToast(err instanceof Error ? err.message : "Failed to send request.", "danger");
+    renderChatFeed();
+  } finally {
+    if (sendBtn) sendBtn.disabled = false;
+  }
+}
+
+function renderPreviewToolbar(): void {
+  const toolbar = document.getElementById("preview-toolbar-root");
+  const banner = document.getElementById("picker-banner-root");
+  const device = document.getElementById("preview-device-frame");
+  const b = state.bootstrap;
+  if (!toolbar || !banner || !device || !b) return;
+
+  device.className = `preview-device vp-${escapeHtml(state.viewport)}`;
+
+  toolbar.innerHTML = `
+    <div class="preview-toolbar-group">
+      <button id="btn-click-to-edit" type="button" class="btn ${state.pickerEnabled ? "btn-primary" : ""}" title="Pick any element in your app to edit">
+        ${icon("mouse-pointer", 14)}
+        <span>${state.pickerEnabled ? "Picking element…" : "Click to Edit"}</span>
+      </button>
+
+      <form id="preview-route-form" class="route-bar">
+        <span class="route-prefix">route</span>
+        <input id="preview-route-input" class="route-input" type="text" value="${escapeHtml(state.previewRoute)}" aria-label="Preview route" />
+      </form>
+
+      <button id="btn-reload-preview" type="button" class="btn btn-icon" title="Reload preview" aria-label="Reload preview">
+        ${icon("refresh", 14)}
+      </button>
+    </div>
+
+    <div class="preview-toolbar-group">
+      <div class="segmented" role="group" aria-label="Preview viewport">
+        <button type="button" class="seg-btn ${state.viewport === "desktop" ? "is-active" : ""}" data-vp="desktop" title="Desktop viewport">
+          ${icon("monitor", 14)}
+        </button>
+        <button type="button" class="seg-btn ${state.viewport === "tablet" ? "is-active" : ""}" data-vp="tablet" title="Tablet viewport">
+          ${icon("tablet", 14)}
+        </button>
+        <button type="button" class="seg-btn ${state.viewport === "mobile" ? "is-active" : ""}" data-vp="mobile" title="Mobile viewport">
+          ${icon("smartphone", 14)}
+        </button>
+      </div>
+
+      <button id="btn-open-appearance" type="button" class="btn ${state.appearanceOpen ? "is-active" : ""}">
+        ${icon("sliders", 14)}
+        <span>Appearance</span>
+      </button>
+    </div>
+  `;
+
+  banner.innerHTML = state.pickerEnabled
+    ? `
+      <div class="picker-banner">
+        <span>${icon("mouse-pointer", 13)} Click any element inside the live preview below to pin it to chat.</span>
+        <button id="btn-cancel-picker" type="button" class="btn btn-sm">Cancel</button>
+      </div>
+    `
+    : "";
+
+  document.getElementById("btn-click-to-edit")?.addEventListener("click", () => {
+    state.pickerEnabled = !state.pickerEnabled;
+    sendPickerStateToIframe();
+    renderPreviewToolbar();
+  });
+
+  document.getElementById("btn-cancel-picker")?.addEventListener("click", () => {
+    state.pickerEnabled = false;
+    sendPickerStateToIframe();
+    renderPreviewToolbar();
+  });
+
+  document.getElementById("preview-route-form")?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = (document.getElementById("preview-route-input") as HTMLInputElement).value.trim() || "/";
+    state.previewRoute = val.startsWith("/") ? val : `/${val}`;
+    syncPreviewIframeSrc(true);
+    renderPreviewChrome();
+  });
+
+  document.getElementById("btn-reload-preview")?.addEventListener("click", () => {
+    reloadPreviewIframe();
+  });
+
+  toolbar.querySelectorAll<HTMLButtonElement>("[data-vp]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.viewport = btn.dataset.vp as ViewportMode;
+      renderPreviewToolbar();
+    });
+  });
+
+  document.getElementById("btn-open-appearance")?.addEventListener("click", () => {
+    state.appearanceOpen = true;
+    state.draftTheme = normalizeThemeTokens(b.theme);
+    renderPreviewToolbar();
+    renderAppearanceDrawer();
+  });
+}
+
+function renderPreviewChrome(): void {
+  const chrome = document.getElementById("preview-chrome-root");
+  const b = state.bootstrap;
+  if (!chrome || !b) return;
+
+  const isTurbo = b.config.publishMode === "turbo";
+  const pending = b.health.pendingPublishCount ?? 0;
+  const statusPill = isTurbo
+    ? `<span class="pill pill-accent">Instant Live</span>`
+    : pending > 0
+      ? `<span class="pill pill-warning">Preview · ${escapeHtml(pending)} unpublished</span>`
+      : `<span class="pill pill-success">In sync with live</span>`;
+
+  const displayUrl = buildPreviewIframeUrl(b.previewUrl, state.previewRoute, "").replace(/\?$/, "");
+
+  chrome.innerHTML = `
+    <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+      ${statusPill}
+      <span class="preview-origin">${escapeHtml(displayUrl)}</span>
+    </div>
+    <span class="pill">${escapeHtml(b.theme.preset)} · ${escapeHtml(b.theme.colorMode)}</span>
+  `;
+}
+
+// ==================== APPEARANCE ("AUSSEHEN") SLIDE-OVER DRAWER ====================
+
+const PRESET_META: Record<ThemePresetId, { label: string; desc: string }> = {
+  clean: { label: "Clean", desc: "Crisp neutral workspace" },
+  "warm-paper": { label: "Warm Paper", desc: "Editorial & newsletters" },
+  verein: { label: "Verein", desc: "Clubs & community events" },
+  "dark-studio": { label: "Dark Studio", desc: "Focused night interface" },
+  kompakt: { label: "Kompakt", desc: "Dense tables & portals" }
+};
+
+const ACCENT_SWATCHES = ["#0f766e", "#1d4ed8", "#b45309", "#0369a1", "#15803d", "#be123c"];
+
+const FONT_OPTIONS = [
+  { label: "System UI", value: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif' },
+  { label: "Editorial Serif", value: 'Georgia, "Iowan Old Style", "Palatino Linotype", serif' },
+  { label: "Humanist Sans", value: '"Inter", "Segoe UI", system-ui, sans-serif' },
+  { label: "Monospace Technical", value: "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" }
+];
+
+function renderAppearanceDrawer(): void {
+  const root = document.getElementById("drawer-root");
+  const b = state.bootstrap;
+  if (!root || !b) return;
+
+  if (!state.appearanceOpen) {
+    root.innerHTML = "";
+    return;
+  }
+
+  const t = state.draftTheme;
+
+  root.innerHTML = `
+    <div id="appearance-backdrop" class="drawer-backdrop">
+      <aside class="drawer-panel" role="dialog" aria-label="Appearance Settings">
+        <div class="drawer-head">
+          <div>
+            <h2 class="card-title">Appearance (Aussehen)</h2>
+            <div class="card-desc">Updates CSS tokens directly — <strong class="tabular">€0.00</strong> AI cost</div>
+          </div>
+          <button id="btn-close-appearance" type="button" class="btn btn-ghost btn-icon" aria-label="Close appearance drawer">
+            ${icon("x", 16)}
+          </button>
+        </div>
+
+        <div class="drawer-body">
+          <div id="theme-mini-preview" class="theme-mini-preview" style="background:${escapeHtml(safeHex(t.background, "#f8fafc"))};border-color:${escapeHtml(safeHex(t.border, "#e2e8f0"))};border-radius:${escapeHtml(t.radiusPx)}px;font-family:${escapeHtml(t.fontSans)};">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span style="font-weight:600;color:${escapeHtml(safeHex(t.text, "#0f172a"))};">Live Style Preview</span>
+              <span style="padding:3px 9px;border-radius:${escapeHtml(t.radiusPx)}px;background:${escapeHtml(safeHex(t.accent, "#0f766e"))};color:${escapeHtml(safeHex(t.accentContrast, "#ffffff"))};font-size:11.5px;font-weight:600;">Primary Button</span>
+            </div>
+            <div style="padding:10px;background:${escapeHtml(safeHex(t.surface, "#ffffff"))};border:1px solid ${escapeHtml(safeHex(t.border, "#e2e8f0"))};border-radius:${escapeHtml(t.radiusPx)}px;color:${escapeHtml(safeHex(t.textMuted, "#475569"))};font-size:12px;">
+              Cards, spacing, and typography preview immediately before saving.
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Presets</span>
+            <div class="preset-grid">
+              ${(Object.keys(THEME_PRESETS) as ThemePresetId[])
+                .map((id) => {
+                  const p = THEME_PRESETS[id];
+                  const meta = PRESET_META[id];
+                  return `
+                  <button type="button" class="preset-card ${t.preset === id ? "is-active" : ""}" data-theme-preset="${escapeHtml(id)}">
+                    <div class="preset-dots">
+                      <span class="swatch-dot" style="background:${escapeHtml(p.background)};"></span>
+                      <span class="swatch-dot" style="background:${escapeHtml(p.surface)};"></span>
+                      <span class="swatch-dot" style="background:${escapeHtml(p.accent)};"></span>
+                    </div>
+                    <div class="preset-name">${escapeHtml(meta.label)}</div>
+                    <div class="preset-meta">${escapeHtml(meta.desc)}</div>
+                  </button>
+                `;
+                })
+                .join("")}
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Color Mode</span>
+            <div class="segmented" style="width:fit-content;">
+              <button type="button" class="seg-btn ${t.colorMode === "light" ? "is-active" : ""}" data-theme-mode="light">
+                ${icon("sun", 13)} Light
+              </button>
+              <button type="button" class="seg-btn ${t.colorMode === "dark" ? "is-active" : ""}" data-theme-mode="dark">
+                ${icon("moon", 13)} Dark
+              </button>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Accent Color</span>
+            <div class="color-input-row">
+              <input id="theme-accent-picker" class="color-picker" type="color" value="${escapeHtml(safeHex(t.accent, "#0f766e"))}" aria-label="Accent color picker" />
+              <input id="theme-accent-hex" class="input mono" type="text" value="${escapeHtml(t.accent)}" maxlength="7" aria-label="Accent hex code" />
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;padding-top:4px;">
+              ${ACCENT_SWATCHES.map(
+                (hex) => `
+                <button type="button" class="swatch-dot" data-accent-swatch="${escapeHtml(hex)}" style="width:20px;height:20px;background:${escapeHtml(hex)};cursor:pointer;" title="${escapeHtml(hex)}" aria-label="Use accent ${escapeHtml(hex)}"></button>
+              `
+              ).join("")}
+            </div>
+          </div>
+
+          <div class="color-grid">
+            <label class="field">
+              <span class="field-label">Background</span>
+              <div class="color-input-row">
+                <input class="color-picker" type="color" data-token-color="background" value="${escapeHtml(safeHex(t.background, "#f8fafc"))}" />
+                <span class="mono" style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(t.background)}</span>
+              </div>
+            </label>
+            <label class="field">
+              <span class="field-label">Surface</span>
+              <div class="color-input-row">
+                <input class="color-picker" type="color" data-token-color="surface" value="${escapeHtml(safeHex(t.surface, "#ffffff"))}" />
+                <span class="mono" style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(t.surface)}</span>
+              </div>
+            </label>
+            <label class="field">
+              <span class="field-label">Text</span>
+              <div class="color-input-row">
+                <input class="color-picker" type="color" data-token-color="text" value="${escapeHtml(safeHex(t.text, "#0f172a"))}" />
+                <span class="mono" style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(t.text)}</span>
+              </div>
+            </label>
+            <label class="field">
+              <span class="field-label">Border</span>
+              <div class="color-input-row">
+                <input class="color-picker" type="color" data-token-color="border" value="${escapeHtml(safeHex(t.border, "#e2e8f0"))}" />
+                <span class="mono" style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(t.border)}</span>
+              </div>
+            </label>
+          </div>
+
+          <div class="range-field">
+            <div class="range-head">
+              <span class="field-label">Corner Radius</span>
+              <span id="theme-radius-val" class="mono tabular" style="font-size:12px;">${escapeHtml(t.radiusPx)}px</span>
+            </div>
+            <input id="theme-radius-range" class="range-input" type="range" min="0" max="20" step="1" value="${escapeHtml(t.radiusPx)}" />
+          </div>
+
+          <div class="range-field">
+            <div class="range-head">
+              <span class="field-label">Spacing Density</span>
+              <span id="theme-density-val" class="mono tabular" style="font-size:12px;">${escapeHtml(t.density.toFixed(2))}x</span>
+            </div>
+            <input id="theme-density-range" class="range-input" type="range" min="0.75" max="1.3" step="0.05" value="${escapeHtml(t.density)}" />
+          </div>
+
+          <label class="field">
+            <span class="field-label">Typography</span>
+            <select id="theme-font-select" class="select">
+              ${FONT_OPTIONS.map(
+                (f) =>
+                  `<option value="${escapeHtml(f.value)}" ${t.fontSans === f.value ? "selected" : ""}>${escapeHtml(f.label)}</option>`
+              ).join("")}
+            </select>
+          </label>
+        </div>
+
+        <div class="drawer-foot">
+          <button id="btn-reset-appearance" type="button" class="btn">Reset</button>
+          <button id="btn-save-appearance" type="button" class="btn btn-primary" ${state.appearanceSaving ? "disabled" : ""}>
+            ${icon("check", 14)}
+            <span>${state.appearanceSaving ? "Saving…" : "Save Appearance"}</span>
+          </button>
+        </div>
+      </aside>
+    </div>
+  `;
+
+  document.getElementById("appearance-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) {
+      closeAppearanceDrawer();
+    }
+  });
+  document.getElementById("btn-close-appearance")?.addEventListener("click", closeAppearanceDrawer);
+
+  root.querySelectorAll<HTMLButtonElement>("[data-theme-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = btn.dataset.themePreset as ThemePresetId;
+      updateDraftTheme(THEME_PRESETS[id], true);
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-theme-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const mode = btn.dataset.themeMode as "light" | "dark";
+      const base = mode === "dark" ? THEME_PRESETS["dark-studio"] : THEME_PRESETS.clean;
+      updateDraftTheme(
+        {
+          ...state.draftTheme,
+          colorMode: mode,
+          background: base.background,
+          surface: base.surface,
+          text: base.text,
+          textMuted: base.textMuted,
+          border: base.border
+        },
+        true
+      );
+    });
+  });
+
+  document.getElementById("theme-accent-picker")?.addEventListener("input", (e) => {
+    const val = (e.target as HTMLInputElement).value;
+    updateDraftTheme({ ...state.draftTheme, accent: val }, false);
+    const hexEl = document.getElementById("theme-accent-hex") as HTMLInputElement | null;
+    if (hexEl) hexEl.value = val;
+  });
+
+  document.getElementById("theme-accent-hex")?.addEventListener("input", (e) => {
+    const val = (e.target as HTMLInputElement).value.trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(val)) {
+      updateDraftTheme({ ...state.draftTheme, accent: val }, false);
+      const picker = document.getElementById("theme-accent-picker") as HTMLInputElement | null;
+      if (picker) picker.value = val;
+    }
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-accent-swatch]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const hex = btn.dataset.accentSwatch ?? "#0f766e";
+      updateDraftTheme({ ...state.draftTheme, accent: hex }, true);
+    });
+  });
+
+  root.querySelectorAll<HTMLInputElement>("[data-token-color]").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      const key = inp.dataset.tokenColor as "background" | "surface" | "text" | "border";
+      updateDraftTheme({ ...state.draftTheme, [key]: inp.value }, false);
+    });
+  });
+
+  document.getElementById("theme-radius-range")?.addEventListener("input", (e) => {
+    const val = Number((e.target as HTMLInputElement).value);
+    updateDraftTheme({ ...state.draftTheme, radiusPx: val }, false);
+    const label = document.getElementById("theme-radius-val");
+    if (label) label.textContent = `${state.draftTheme.radiusPx}px`;
+  });
+
+  document.getElementById("theme-density-range")?.addEventListener("input", (e) => {
+    const val = Number((e.target as HTMLInputElement).value);
+    updateDraftTheme({ ...state.draftTheme, density: val }, false);
+    const label = document.getElementById("theme-density-val");
+    if (label) label.textContent = `${state.draftTheme.density.toFixed(2)}x`;
+  });
+
+  document.getElementById("theme-font-select")?.addEventListener("change", (e) => {
+    const val = (e.target as HTMLSelectElement).value;
+    updateDraftTheme({ ...state.draftTheme, fontSans: val }, false);
+  });
+
+  document.getElementById("btn-reset-appearance")?.addEventListener("click", () => {
+    updateDraftTheme(b.theme, true);
+  });
+
+  document.getElementById("btn-save-appearance")?.addEventListener("click", async () => {
+    state.appearanceSaving = true;
+    renderAppearanceDrawer();
+    try {
+      const res = await studioApi.saveAppearance(state.draftTheme);
+      b.theme = normalizeThemeTokens(res.theme);
+      state.draftTheme = b.theme;
+      if (res.config) b.config = res.config;
+      if (res.checkpoint) {
+        b.checkpoints = [res.checkpoint, ...b.checkpoints.filter((c) => c.sha !== res.checkpoint!.sha)];
+      }
+      state.appearanceSaving = false;
+      state.appearanceOpen = false;
+      renderTopbar();
+      renderPreviewToolbar();
+      renderPreviewChrome();
+      renderAppearanceDrawer();
+      reloadPreviewIframe();
+      addToast("Appearance saved (€0.00) and recorded in Time Machine.", "success");
+    } catch (err) {
+      state.appearanceSaving = false;
+      renderAppearanceDrawer();
+      addToast(err instanceof Error ? err.message : "Failed to save appearance.", "danger");
+    }
+  });
+}
+
+function updateDraftTheme(next: Partial<ThemeTokens>, rerenderDrawer: boolean): void {
+  state.draftTheme = normalizeThemeTokens(next);
+  sendLiveThemeToIframe(state.draftTheme);
+  if (rerenderDrawer) {
+    renderAppearanceDrawer();
+    return;
+  }
+  const preview = document.getElementById("theme-mini-preview");
+  if (preview) {
+    const t = state.draftTheme;
+    preview.style.background = safeHex(t.background, "#f8fafc");
+    preview.style.borderColor = safeHex(t.border, "#e2e8f0");
+    preview.style.borderRadius = `${t.radiusPx}px`;
+    preview.style.fontFamily = t.fontSans;
+    const inner = preview.querySelector("div:nth-child(2)") as HTMLElement | null;
+    if (inner) {
+      inner.style.background = safeHex(t.surface, "#ffffff");
+      inner.style.borderColor = safeHex(t.border, "#e2e8f0");
+      inner.style.borderRadius = `${t.radiusPx}px`;
+      inner.style.color = safeHex(t.textMuted, "#475569");
+    }
+    const btn = preview.querySelector("span:nth-child(2)") as HTMLElement | null;
+    if (btn) {
+      btn.style.background = safeHex(t.accent, "#0f766e");
+      btn.style.color = safeHex(t.accentContrast, "#ffffff");
+      btn.style.borderRadius = `${t.radiusPx}px`;
+    }
+  }
+}
+
+function closeAppearanceDrawer(): void {
+  state.appearanceOpen = false;
+  if (state.bootstrap) {
+    state.draftTheme = normalizeThemeTokens(state.bootstrap.theme);
+    sendLiveThemeToIframe(state.draftTheme);
+  }
+  renderPreviewToolbar();
+  renderAppearanceDrawer();
+}
+
+// ==================== TAB 2: DATA, USERS & MAIL ====================
+
+async function refreshDataTab(): Promise<void> {
+  state.dataLoading = true;
+  renderMainBody();
+  try {
+    const [tables, users, mail] = await Promise.all([
+      studioApi.listTables(),
+      studioApi.listUsers(),
+      studioApi.getMailFeed()
+    ]);
+    state.tables = tables;
+    state.users = users;
+    state.mailLogs = mail.logs;
+    if (state.bootstrap && mail.mailEnabled !== undefined) {
+      state.bootstrap.config.mailEnabled = mail.mailEnabled;
+      if (mail.mailFrom) state.bootstrap.config.mailFrom = mail.mailFrom;
+      if (mail.mailTo) state.bootstrap.config.mailTo = mail.mailTo;
+    }
+    if (!state.selectedTable && tables.length > 0) {
+      const preferred = tables.find((t) => !t.name.startsWith("_aloha_")) ?? tables[0];
+      state.selectedTable = preferred.name;
+    }
+    if (state.selectedTable) {
+      await loadSelectedTableRows();
+    }
+    state.dataLoaded = true;
+  } catch (err) {
+    addToast(err instanceof Error ? err.message : "Failed to load Data, Users & Mail.", "danger");
+  } finally {
+    state.dataLoading = false;
+    if (state.activeTab === "data") renderMainBody();
+  }
+}
+
+async function loadSelectedTableRows(): Promise<void> {
+  if (!state.selectedTable) return;
+  const res = await studioApi.getTableRows(state.selectedTable, {
+    search: state.tableSearch || undefined,
+    limit: 150
+  });
+  state.tableRows = res.rows;
+  state.tableTotal = res.total;
+  state.editingRowPk = null;
+  state.editingRowDraft = {};
+}
+
+function renderDataTab(main: HTMLElement): void {
+  const b = state.bootstrap;
+  if (!b) return;
+
+  main.innerHTML = `
+    <div class="scroll-page">
+      <div class="page-container">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Data, Users &amp; Cloudron Mail</h1>
+            <p class="page-subtitle">Manage registered app users, inspect or edit tables, and monitor Cloudron email delivery.</p>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <div class="subtabs" role="tablist" aria-label="Data subsections">
+              <button type="button" class="subtab ${state.dataSubTab === "users" ? "is-active" : ""}" data-data-sub="users">
+                ${icon("users", 14)}
+                <span>Site Users</span>
+                <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.users.length)}</span>
+              </button>
+              <button type="button" class="subtab ${state.dataSubTab === "tables" ? "is-active" : ""}" data-data-sub="tables">
+                ${icon("table", 14)}
+                <span>Tables</span>
+                <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.tables.length)}</span>
+              </button>
+              <button type="button" class="subtab ${state.dataSubTab === "mail" ? "is-active" : ""}" data-data-sub="mail">
+                ${icon("mail", 14)}
+                <span>Cloudron Mail</span>
+                <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.mailLogs.length)}</span>
+              </button>
+            </div>
+            <button id="btn-refresh-data" type="button" class="btn" title="Refresh data" ${state.dataLoading ? "disabled" : ""}>
+              ${icon("refresh", 14)}
+            </button>
+          </div>
+        </div>
+
+        ${
+          state.dataSubTab === "users"
+            ? renderUsersSubtabHtml()
+            : state.dataSubTab === "tables"
+              ? renderTablesSubtabHtml()
+              : renderMailSubtabHtml(b.config)
+        }
+      </div>
+    </div>
+  `;
+
+  main.querySelectorAll<HTMLButtonElement>("[data-data-sub]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.dataSubTab = btn.dataset.dataSub as DataSubTab;
+      renderMainBody();
+    });
+  });
+
+  document.getElementById("btn-refresh-data")?.addEventListener("click", () => {
+    void refreshDataTab();
+  });
+
+  if (state.dataSubTab === "users") bindUsersEvents(main);
+  else if (state.dataSubTab === "tables") bindTablesEvents(main);
+  else bindMailEvents();
+}
+
+function renderUsersSubtabHtml(): string {
+  const q = state.userSearch.trim().toLowerCase();
+  const filtered = q
+    ? state.users.filter(
+        (u) =>
+          u.email.toLowerCase().includes(q) ||
+          u.display_name.toLowerCase().includes(q) ||
+          u.role.toLowerCase().includes(q)
+      )
+    : state.users;
+
+  return `
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Registered Site Users (<span class="mono">_aloha_users</span>)</h2>
+          <p class="card-desc">Users who can sign in to your published web application.</p>
+        </div>
+        <div class="toolbar-actions">
+          <div class="search-box">
+            ${icon("search", 14)}
+            <input id="users-search-input" class="input" type="search" value="${escapeHtml(state.userSearch)}" placeholder="Search name, email, role…" />
+          </div>
+          <button id="btn-open-create-user" type="button" class="btn btn-primary">
+            ${icon("plus", 14)}
+            <span>Create User</span>
+          </button>
+        </div>
+      </div>
+
+      ${
+        filtered.length === 0
+          ? `<div class="empty-state">No users found${q ? ` matching "${escapeHtml(q)}"` : ""}.</div>`
+          : `
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>User</th>
+                <th>Role</th>
+                <th>Status</th>
+                <th>Last Login</th>
+                <th>Created</th>
+                <th style="text-align:right;">Actions</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${filtered
+                .map(
+                  (u) => `
+                <tr>
+                  <td>
+                    <div style="font-weight:600;">${escapeHtml(u.display_name || "Unnamed")}</div>
+                    <div style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(u.email)}</div>
+                  </td>
+                  <td>
+                    <button type="button" class="btn btn-sm ${u.role === "admin" ? "is-active" : ""}" data-toggle-user-role="${escapeHtml(u.id)}" title="Click to switch between Admin and Member">
+                      ${icon("shield", 12)}
+                      <span>${escapeHtml(u.role)}</span>
+                    </button>
+                  </td>
+                  <td>
+                    <button type="button" class="btn btn-sm ${u.disabled ? "btn-danger" : ""}" data-toggle-user-disabled="${escapeHtml(u.id)}" title="Toggle enabled/disabled">
+                      <span>${u.disabled ? "Disabled" : "Active"}</span>
+                    </button>
+                  </td>
+                  <td class="timestamp">${escapeHtml(formatDateTime(u.last_login_at))}</td>
+                  <td class="timestamp">${escapeHtml(formatDateTime(u.created_at))}</td>
+                  <td style="text-align:right;">
+                    <div style="display:inline-flex;gap:6px;">
+                      <button type="button" class="btn btn-sm" data-reset-user-pw="${escapeHtml(u.id)}">
+                        ${icon("key", 12)}
+                        <span>Reset Password</span>
+                      </button>
+                      <button type="button" class="btn btn-sm btn-danger" data-delete-user="${escapeHtml(u.id)}" aria-label="Delete user ${escapeHtml(u.email)}">
+                        ${icon("trash", 12)}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              `
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      `
+      }
+    </div>
+  `;
+}
+
+function bindUsersEvents(main: HTMLElement): void {
+  document.getElementById("users-search-input")?.addEventListener("input", (e) => {
+    state.userSearch = (e.target as HTMLInputElement).value;
+    const caret = (e.target as HTMLInputElement).selectionStart ?? state.userSearch.length;
+    renderMainBody();
+    const inp = document.getElementById("users-search-input") as HTMLInputElement | null;
+    if (inp) {
+      inp.focus();
+      inp.setSelectionRange(caret, caret);
+    }
+  });
+
+  document.getElementById("btn-open-create-user")?.addEventListener("click", () => {
+    state.modal = { kind: "create_user" };
+    renderModal();
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-toggle-user-role]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.toggleUserRole);
+      const user = state.users.find((u) => u.id === id);
+      if (!user) return;
+      const nextRole = user.role === "admin" ? "member" : "admin";
+      btn.disabled = true;
+      try {
+        const res = await studioApi.updateUser({ id, role: nextRole });
+        if (res.users) state.users = res.users;
+        else user.role = nextRole;
+        addToast(`Updated ${user.email} to ${nextRole}.`, "success");
+        renderMainBody();
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to update role.", "danger");
+        btn.disabled = false;
+      }
+    });
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-toggle-user-disabled]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = Number(btn.dataset.toggleUserDisabled);
+      const user = state.users.find((u) => u.id === id);
+      if (!user) return;
+      const nextDisabled = user.disabled ? 0 : 1;
+      btn.disabled = true;
+      try {
+        const res = await studioApi.updateUser({ id, disabled: nextDisabled });
+        if (res.users) state.users = res.users;
+        else user.disabled = nextDisabled;
+        addToast(`${user.email} is now ${nextDisabled ? "disabled" : "active"}.`, "success");
+        renderMainBody();
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to update user status.", "danger");
+        btn.disabled = false;
+      }
+    });
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-reset-user-pw]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.resetUserPw);
+      const user = state.users.find((u) => u.id === id);
+      if (user) {
+        state.modal = { kind: "reset_password", user };
+        renderModal();
+      }
+    });
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-delete-user]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.deleteUser);
+      const user = state.users.find((u) => u.id === id);
+      if (user) {
+        state.modal = { kind: "delete_user", user };
+        renderModal();
+      }
+    });
+  });
+}
+
+function getSelectedTableSchema(): TableSchemaInfo | undefined {
+  return state.tables.find((t) => t.name === state.selectedTable);
+}
+
+function getRowPk(schema: TableSchemaInfo | undefined, row: Record<string, unknown>, idx: number): { pkCol: string; pkVal: unknown } {
+  const explicitPk = schema?.columns.find((c) => c.pk)?.name;
+  const pkCol =
+    explicitPk ??
+    (Object.prototype.hasOwnProperty.call(row, "_aloha_rowid")
+      ? "_aloha_rowid"
+      : Object.prototype.hasOwnProperty.call(row, "id")
+        ? "id"
+        : "rowid");
+  const pkVal = Object.prototype.hasOwnProperty.call(row, pkCol) ? row[pkCol] : row._aloha_rowid ?? row.id ?? idx;
+  return { pkCol, pkVal };
+}
+
+function renderTablesSubtabHtml(): string {
+  const schema = getSelectedTableSchema();
+  const rawCols =
+    schema?.columns.length
+      ? schema.columns
+      : state.tableRows[0]
+        ? Object.keys(state.tableRows[0]).map((name) => ({ name, type: "TEXT", pk: name === "id", notnull: false }))
+        : [];
+  const cols = rawCols.filter((c) => c.name !== "_aloha_rowid");
+
+  return `
+    <div style="display:flex;flex-direction:column;gap:14px;">
+      <div class="table-pills">
+        ${
+          state.tables.length === 0
+            ? `<span class="pill">No tables found yet</span>`
+            : state.tables
+                .map(
+                  (t) => `
+              <button type="button" class="table-pill ${t.name === state.selectedTable ? "is-active" : ""}" data-select-table="${escapeHtml(t.name)}">
+                <span>${escapeHtml(t.name)}</span>
+                <span class="tabular" style="opacity:0.75;">${escapeHtml(t.rowCount)}</span>
+              </button>
+            `
+                )
+                .join("")
+        }
+      </div>
+
+      ${
+        schema
+          ? `
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">${escapeHtml(schema.name)}</h2>
+              <p class="card-desc tabular">${escapeHtml(state.tableTotal)} rows · ${escapeHtml(cols.length)} columns</p>
+            </div>
+            <div class="toolbar-actions">
+              <form id="table-search-form" class="search-box">
+                ${icon("search", 14)}
+                <input id="table-search-input" class="input" type="search" value="${escapeHtml(state.tableSearch)}" placeholder="Filter rows…" />
+              </form>
+              <button id="btn-add-table-row" type="button" class="btn btn-primary">
+                ${icon("plus", 14)}
+                <span>Add Row</span>
+              </button>
+              <button id="btn-import-csv" type="button" class="btn">
+                ${icon("upload", 14)}
+                <span>Import CSV</span>
+              </button>
+              <button id="btn-export-csv" type="button" class="btn">
+                ${icon("download", 14)}
+                <span>Export CSV</span>
+              </button>
+            </div>
+          </div>
+
+          ${
+            state.tableRows.length === 0
+              ? `<div class="empty-state">No rows in <strong>${escapeHtml(schema.name)}</strong>${state.tableSearch ? ` matching "${escapeHtml(state.tableSearch)}"` : ""}.</div>`
+              : `
+            <div class="data-table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    ${cols
+                      .map(
+                        (c) => `
+                      <th>
+                        <span>${escapeHtml(c.name)}</span>
+                        ${c.pk ? '<span class="pk-tag">PK</span>' : ""}
+                      </th>
+                    `
+                      )
+                      .join("")}
+                    <th style="text-align:right;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${state.tableRows
+                    .map((row, idx) => {
+                      const { pkCol, pkVal } = getRowPk(schema, row, idx);
+                      const rowKey = `${pkCol}:${String(pkVal)}`;
+                      const isEditing = state.editingRowPk === rowKey;
+                      return `
+                      <tr>
+                        ${cols
+                          .map((c) => {
+                            const rawVal = row[c.name];
+                            const strVal = rawVal === null || rawVal === undefined ? "" : String(rawVal);
+                            if (isEditing && !c.pk) {
+                              const draftVal = state.editingRowDraft[c.name] ?? strVal;
+                              return `<td><input class="inline-cell-input" data-edit-col="${escapeHtml(c.name)}" value="${escapeHtml(draftVal)}" /></td>`;
+                            }
+                            return `<td title="${escapeHtml(strVal)}">${rawVal === null || rawVal === undefined ? '<span style="color:var(--ink-faint);">NULL</span>' : escapeHtml(strVal)}</td>`;
+                          })
+                          .join("")}
+                        <td style="text-align:right;">
+                          ${
+                            isEditing
+                              ? `
+                            <div style="display:inline-flex;gap:5px;">
+                              <button type="button" class="btn btn-sm btn-primary" data-save-row="${escapeHtml(rowKey)}">${icon("check", 12)} Save</button>
+                              <button type="button" class="btn btn-sm" data-cancel-row-edit="1">Cancel</button>
+                            </div>
+                          `
+                              : `
+                            <div style="display:inline-flex;gap:5px;">
+                              <button type="button" class="btn btn-sm" data-start-row-edit="${escapeHtml(idx)}" title="Edit row">${icon("edit", 12)}</button>
+                              <button type="button" class="btn btn-sm btn-danger" data-delete-row="${escapeHtml(idx)}" title="Delete row">${icon("trash", 12)}</button>
+                            </div>
+                          `
+                          }
+                        </td>
+                      </tr>
+                    `;
+                    })
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `
+          }
+        </div>
+      `
+          : `<div class="card card-pad empty-state">Select a table above to inspect and edit its records.</div>`
+      }
+    </div>
+  `;
+}
+
+function bindTablesEvents(main: HTMLElement): void {
+  main.querySelectorAll<HTMLButtonElement>("[data-select-table]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      state.selectedTable = btn.dataset.selectTable ?? "";
+      state.tableSearch = "";
+      try {
+        await loadSelectedTableRows();
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to load table rows.", "danger");
+      }
+      renderMainBody();
+    });
+  });
+
+  document.getElementById("table-search-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    state.tableSearch = (document.getElementById("table-search-input") as HTMLInputElement).value.trim();
+    try {
+      await loadSelectedTableRows();
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Filter failed.", "danger");
+    }
+    renderMainBody();
+  });
+
+  document.getElementById("btn-add-table-row")?.addEventListener("click", () => {
+    const schema = getSelectedTableSchema();
+    if (schema) {
+      state.modal = { kind: "add_row", table: schema };
+      renderModal();
+    }
+  });
+
+  document.getElementById("btn-import-csv")?.addEventListener("click", () => {
+    if (state.selectedTable) {
+      state.modal = { kind: "import_csv", table: state.selectedTable };
+      renderModal();
+    }
+  });
+
+  document.getElementById("btn-export-csv")?.addEventListener("click", async () => {
+    if (!state.selectedTable) return;
+    try {
+      const { blob, filename } = await studioApi.exportTableCsv(state.selectedTable);
+      triggerBlobDownload(blob, filename);
+      addToast(`Exported ${filename}.`, "success");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "CSV export failed.", "danger");
+    }
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-start-row-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.startRowEdit);
+      const schema = getSelectedTableSchema();
+      const row = state.tableRows[idx];
+      if (!row) return;
+      const { pkCol, pkVal } = getRowPk(schema, row, idx);
+      state.editingRowPk = `${pkCol}:${String(pkVal)}`;
+      const draft: Record<string, string> = {};
+      for (const [k, v] of Object.entries(row)) {
+        draft[k] = v === null || v === undefined ? "" : String(v);
+      }
+      state.editingRowDraft = draft;
+      renderMainBody();
+    });
+  });
+
+  main.querySelectorAll<HTMLInputElement>("[data-edit-col]").forEach((inp) => {
+    inp.addEventListener("input", () => {
+      const col = inp.dataset.editCol;
+      if (col) state.editingRowDraft[col] = inp.value;
+    });
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-cancel-row-edit]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.editingRowPk = null;
+      state.editingRowDraft = {};
+      renderMainBody();
+    });
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-save-row]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const schema = getSelectedTableSchema();
+      if (!schema || !state.editingRowPk) return;
+      const idx = state.tableRows.findIndex((r, i) => {
+        const { pkCol, pkVal } = getRowPk(schema, r, i);
+        return `${pkCol}:${String(pkVal)}` === state.editingRowPk;
+      });
+      if (idx < 0) return;
+      const row = state.tableRows[idx];
+      const { pkCol, pkVal } = getRowPk(schema, row, idx);
+      const updates: Record<string, unknown> = {};
+      for (const col of schema.columns) {
+        if (!col.pk && Object.prototype.hasOwnProperty.call(state.editingRowDraft, col.name)) {
+          updates[col.name] = state.editingRowDraft[col.name];
+        }
+      }
+      btn.disabled = true;
+      try {
+        await studioApi.updateTableRow(schema.name, pkCol, pkVal, updates);
+        await loadSelectedTableRows();
+        addToast("Row updated.", "success");
+        renderMainBody();
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to update row.", "danger");
+        btn.disabled = false;
+      }
+    });
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-delete-row]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const idx = Number(btn.dataset.deleteRow);
+      const schema = getSelectedTableSchema();
+      const row = state.tableRows[idx];
+      if (!schema || !row) return;
+      const { pkCol, pkVal } = getRowPk(schema, row, idx);
+      btn.disabled = true;
+      try {
+        await studioApi.deleteTableRow(schema.name, pkCol, pkVal);
+        await loadSelectedTableRows();
+        state.tables = await studioApi.listTables();
+        addToast("Row deleted.", "success");
+        renderMainBody();
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to delete row.", "danger");
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+function renderMailSubtabHtml(config: SiteConfig): string {
+  return `
+    <div style="display:flex;flex-direction:column;gap:14px;">
+      <div class="card card-pad" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+        <div style="display:flex;flex-direction:column;gap:4px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <span class="card-title">Cloudron Mail Bridge</span>
+            <span class="pill ${config.mailEnabled ? "pill-success" : ""}">${config.mailEnabled ? "Active" : "Local Log Only"}</span>
+          </div>
+          <div style="font-size:12px;color:var(--ink-muted);">
+            From: <code class="mono">${escapeHtml(config.mailFrom || "not configured")}</code> ·
+            Inbox webhook: <code class="mono">/_hooks/mail</code> (${escapeHtml(config.mailTo || config.mailFrom || "site inbox")})
+          </div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;">
+          <button id="btn-open-test-mail" type="button" class="btn">
+            ${icon("send", 14)}
+            <span>Send Test Email</span>
+          </button>
+          <button id="btn-open-sim-inbound" type="button" class="btn btn-primary">
+            ${icon("mail", 14)}
+            <span>Simulate Incoming Mail</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Mail Activity Log</h2>
+            <p class="card-desc">Outbound messages sent via <code class="mono">aloha.mail</code> and inbound messages routed to <code class="mono">/_hooks/mail</code>.</p>
+          </div>
+        </div>
+        ${
+          state.mailLogs.length === 0
+            ? `<div class="empty-state">No email activity recorded yet. Send a test email or simulate an incoming email above.</div>`
+            : `
+          <div class="mail-list">
+            ${state.mailLogs
+              .map((m) => {
+                const statusClass =
+                  m.status === "failed"
+                    ? "pill-danger"
+                    : m.status === "sent" || m.status === "hook_dispatched"
+                      ? "pill-success"
+                      : "pill-accent";
+                return `
+                <div class="mail-row">
+                  <div class="mail-row-main">
+                    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:7px;">
+                      <span class="pill">${m.direction === "outbound" ? icon("send", 11) : icon("mail", 11)} ${escapeHtml(m.direction)}</span>
+                      <span class="pill ${statusClass}">${escapeHtml(m.status)}</span>
+                      <span class="mail-subject">${escapeHtml(m.subject)}</span>
+                    </div>
+                    <div class="mail-addrs">${escapeHtml(m.fromAddress)} &rarr; ${escapeHtml(m.toAddress)}</div>
+                    <div class="mail-preview">${escapeHtml(m.bodyPreview)}</div>
+                    ${m.errorMessage ? `<div class="mail-error">${escapeHtml(m.errorMessage)}</div>` : ""}
+                  </div>
+                  <span class="timestamp" style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(formatDateTime(m.createdAt))}</span>
+                </div>
+              `;
+              })
+              .join("")}
+          </div>
+        `
+        }
+      </div>
+    </div>
+  `;
+}
+
+function bindMailEvents(): void {
+  document.getElementById("btn-open-test-mail")?.addEventListener("click", () => {
+    state.modal = { kind: "test_mail" };
+    renderModal();
+  });
+  document.getElementById("btn-open-sim-inbound")?.addEventListener("click", () => {
+    state.modal = { kind: "simulate_inbound_mail" };
+    renderModal();
+  });
+}
+
+// ==================== TAB 3: TIME MACHINE ====================
+
+function getCheckpointOriginMeta(trigger: string): { label: string; ic: IconName; pillClass: string } {
+  const t = trigger.toLowerCase();
+  if (t.includes("review")) return { label: "Security check", ic: "shield", pillClass: "pill-success" };
+  if (t.includes("heal")) return { label: "Self-healing", ic: "heart-pulse", pillClass: "pill-warning" };
+  if (t.includes("appear")) return { label: "Appearance", ic: "sliders", pillClass: "pill-accent" };
+  if (t.includes("restore") || t.includes("rollback")) return { label: "Restore", ic: "undo", pillClass: "" };
+  if (t.includes("init") || t.includes("onboard")) return { label: "Site Created", ic: "rocket", pillClass: "pill-accent" };
+  return { label: "Your request", ic: "sparkles", pillClass: "" };
+}
+
+function renderTimeMachineTab(main: HTMLElement): void {
+  const b = state.bootstrap;
+  if (!b) return;
+  const checkpoints = b.checkpoints ?? [];
+
+  const groups: Record<"Today" | "Yesterday" | "Older", CheckpointSummary[]> = {
+    Today: [],
+    Yesterday: [],
+    Older: []
+  };
+  for (const cp of checkpoints) {
+    groups[getDateBucket(cp.createdAt)].push(cp);
+  }
+
+  main.innerHTML = `
+    <div class="scroll-page">
+      <div class="page-container is-narrow">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Time Machine</h1>
+            <p class="page-subtitle">Every prompt, appearance adjustment, security check, and self-heal is saved with its database snapshot.</p>
+          </div>
+          <span class="pill pill-success">
+            ${icon("shield", 13)}
+            <span>Cloudron full backup runs daily</span>
+          </span>
+        </div>
+
+        ${
+          checkpoints.length === 0
+            ? `<div class="card card-pad empty-state">No saved versions yet. Make an edit in Design or Appearance to create your first checkpoint.</div>`
+            : (["Today", "Yesterday", "Older"] as const)
+                .filter((bucket) => groups[bucket].length > 0)
+                .map(
+                  (bucket) => `
+              <section class="timeline-group">
+                <div class="timeline-group-label">${escapeHtml(bucket)}</div>
+                <div class="checkpoint-list">
+                  ${groups[bucket]
+                    .map((cp) => {
+                      const origin = getCheckpointOriginMeta(cp.trigger);
+                      const snapSize = formatBytes(cp.snapshotBytes);
+                      return `
+                      <article class="checkpoint-card ${cp.isPublished ? "is-live" : ""}">
+                        <div class="checkpoint-main">
+                          <div class="checkpoint-top">
+                            <span class="pill ${origin.pillClass}">${icon(origin.ic, 12)} ${escapeHtml(origin.label)}</span>
+                            <span class="timestamp" style="font-size:12px;color:var(--ink-muted);">${escapeHtml(formatDateTime(cp.createdAt))}</span>
+                            ${cp.isPublished ? `<span class="pill pill-success">${icon("rocket", 11)} Live for visitors</span>` : ""}
+                            ${cp.isLastGood ? `<span class="pill pill-accent">${icon("check", 11)} Last good</span>` : ""}
+                          </div>
+                          <div class="checkpoint-subject">${escapeHtml(cp.subject)}</div>
+                          <div class="checkpoint-meta">
+                            <span class="sha-badge">${escapeHtml(cp.shortSha || cp.sha.slice(0, 7))}</span>
+                            ${cp.agent || cp.model ? `<span>${escapeHtml([cp.agent, cp.model].filter(Boolean).join(" · "))}</span>` : ""}
+                            <span class="cost-badge">${cp.costUsd > 0 ? escapeHtml(formatUsd(cp.costUsd)) : "€0.00"}</span>
+                            ${cp.snapshotDb ? `<span class="tabular">DB snapshot${snapSize ? ` (${escapeHtml(snapSize)})` : ""}</span>` : `<span>Code only</span>`}
+                          </div>
+                        </div>
+                        <div style="display:flex;align-items:center;gap:8px;">
+                          <button type="button" class="btn btn-sm" data-diff-sha="${escapeHtml(cp.sha)}">
+                            ${icon("code", 13)}
+                            <span>Diff</span>
+                          </button>
+                          <button type="button" class="btn btn-sm btn-primary" data-restore-sha="${escapeHtml(cp.sha)}">
+                            ${icon("undo", 13)}
+                            <span>Restore</span>
+                          </button>
+                        </div>
+                      </article>
+                    `;
+                    })
+                    .join("")}
+                </div>
+              </section>
+            `
+                )
+                .join("")
+        }
+      </div>
+    </div>
+  `;
+
+  main.querySelectorAll<HTMLButtonElement>("[data-diff-sha]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sha = btn.dataset.diffSha ?? "";
+      if (sha) void openDiffInExpert(sha);
+    });
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-restore-sha]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const sha = btn.dataset.restoreSha ?? "";
+      const cp = b.checkpoints.find((c) => c.sha === sha);
+      if (cp) {
+        state.modal = { kind: "restore", checkpoint: cp };
+        renderModal();
+      }
+    });
+  });
+}
+
+// ==================== TAB 4: SHARE & AI ====================
+
+function renderShareAiTab(main: HTMLElement): void {
+  const b = state.bootstrap;
+  if (!b) return;
+  const { config, budget, secrets, cliTools } = b;
+  const agent = config.agentConfig;
+  const pct = budget.dailyCapUsd > 0 ? Math.min(100, Math.round((budget.todayUsd / budget.dailyCapUsd) * 100)) : 0;
+  const budgetFillClass = pct >= 100 ? "is-over" : pct >= 80 ? "is-warn" : "";
+
+  const accessCards: Array<{ id: AccessMode; title: string; desc: string; ic: IconName }> = [
+    { id: "only_me", title: "Only Me", desc: "Protected by your Cloudron owner login", ic: "lock" },
+    { id: "cloudron_team", title: "Cloudron Team", desc: "Signed-in users on your Cloudron server", ic: "users" },
+    { id: "password", title: "Password", desc: "Shared link plus a site passphrase", ic: "key" },
+    { id: "public", title: "Public", desc: "Open to everyone on the live domain", ic: "globe" }
+  ];
+
+  const adapterOptions: Array<{ id: AgentAdapterId; label: string }> = [
+    { id: "opencode", label: "OpenCode (75+ providers & Ollama)" },
+    { id: "claude-code", label: "Claude Code CLI" },
+    { id: "codex", label: "OpenAI Codex CLI" },
+    { id: "gemini", label: "Google Gemini CLI" },
+    { id: "acp", label: "ACP (Agent Client Protocol)" },
+    { id: "direct-llm", label: "Direct Built-In LLM Runner" },
+    { id: "custom", label: "Custom CLI Command" }
+  ];
+
+  main.innerHTML = `
+    <div class="scroll-page">
+      <div class="page-container is-narrow">
+        <div class="page-header">
+          <div>
+            <h1 class="page-title">Share, Security &amp; AI Assistant</h1>
+            <p class="page-subtitle">Configure site access, publishing workflow, CLI adapters, encrypted API keys, and daily spend caps.</p>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button id="btn-open-ai-profile-import" type="button" class="btn">
+              ${icon("upload", 14)}
+              <span>Import AI Profile</span>
+            </button>
+            <button id="btn-open-ai-profile-export" type="button" class="btn">
+              ${icon("copy", 14)}
+              <span>Export AI Profile</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- 1. Site Access & Publishing -->
+        <section class="card card-pad" style="display:flex;flex-direction:column;gap:16px;">
+          <div>
+            <h2 class="card-title">1. Who can open this site?</h2>
+            <p class="card-desc">Enforced at the isolated live origin before traffic reaches your app.</p>
+          </div>
+
+          <div class="access-grid">
+            ${accessCards
+              .map(
+                (c) => `
+              <button type="button" class="access-card ${config.accessMode === c.id ? "is-active" : ""}" data-access-mode="${escapeHtml(c.id)}">
+                <div class="access-title">${icon(c.ic, 14)} <span>${escapeHtml(c.title)}</span></div>
+                <div class="access-desc">${escapeHtml(c.desc)}</div>
+              </button>
+            `
+              )
+              .join("")}
+          </div>
+
+          ${
+            config.accessMode === "password"
+              ? `
+            <form id="site-password-form" class="toolbar-row" style="padding:12px;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);">
+              <label class="field" style="flex:1;min-width:220px;">
+                <span class="field-label">Visitor Passphrase</span>
+                <input id="site-password-input" class="input" type="password" value="${escapeHtml(state.draftSitePassword)}" placeholder="Enter new site passphrase…" />
+              </label>
+              <button type="submit" class="btn btn-primary" style="align-self:flex-end;">Save Passphrase</button>
+            </form>
+          `
+              : ""
+          }
+
+          <div class="divider"></div>
+
+          <div class="toolbar-row">
+            <div>
+              <div style="font-weight:600;font-size:13px;">Publishing Mode</div>
+              <div style="font-size:12px;color:var(--ink-muted);">Safe mode holds changes in Preview until you click Publish; Instant Live publishes immediately.</div>
+            </div>
+            <div class="segmented">
+              <button type="button" class="seg-btn ${config.publishMode === "safe" ? "is-active" : ""}" data-publish-mode="safe">
+                ${icon("shield", 13)}
+                <span>Safe Preview &rarr; Publish</span>
+              </button>
+              <button type="button" class="seg-btn ${config.publishMode === "turbo" ? "is-active" : ""}" data-publish-mode="turbo">
+                ${icon("zap", 13)}
+                <span>Instant Live</span>
+              </button>
+            </div>
+          </div>
+
+          <form id="site-meta-form" class="form-grid-2">
+            <label class="field">
+              <span class="field-label">Site Name</span>
+              <input id="settings-site-name" class="input" type="text" value="${escapeHtml(config.siteName)}" required />
+            </label>
+            <label class="field">
+              <span class="field-label">Allowed Internal Hosts (e.g. Cloudron Ollama)</span>
+              <input id="settings-allowed-hosts" class="input mono" type="text" value="${escapeHtml((config.allowedInternalHosts ?? []).join(", "))}" placeholder="ollama.internal, litellm.local" />
+            </label>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px;">
+              <label class="check-row">
+                <input id="settings-safe-mode" type="checkbox" ${config.safeMode ? "checked" : ""} />
+                <span>Lua Sandbox Safe Mode (blocks <code class="mono">ffi</code> / <code class="mono">os.execute</code>)</span>
+              </label>
+              <label class="check-row">
+                <input id="settings-mail-enabled" type="checkbox" ${config.mailEnabled ? "checked" : ""} />
+                <span>Enable Cloudron Mail</span>
+              </label>
+            </div>
+            <div style="display:flex;justify-content:flex-end;align-items:center;">
+              <button type="submit" class="btn btn-primary">Save Site Settings</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- 2. CLI Adapter, 1-Click Installer & 2-Tier Models -->
+        <section class="card card-pad" style="display:flex;flex-direction:column;gap:16px;">
+          <div>
+            <h2 class="card-title">2. AI CLI Adapter &amp; Model Tiers</h2>
+            <p class="card-desc">Switch CLIs or models anytime. Credentials stay in the encrypted vault and are injected only via ephemeral run tokens.</p>
+          </div>
+
+          <form id="ai-settings-form" style="display:flex;flex-direction:column;gap:14px;">
+            <div class="form-grid-2">
+              <label class="field">
+                <span class="field-label">CLI Adapter</span>
+                <select id="ai-adapter-select" class="select">
+                  ${adapterOptions
+                    .map(
+                      (o) =>
+                        `<option value="${escapeHtml(o.id)}" ${agent.adapter === o.id ? "selected" : ""}>${escapeHtml(o.label)}</option>`
+                    )
+                    .join("")}
+                </select>
+              </label>
+
+              <label class="field">
+                <span class="field-label">Provider</span>
+                <select id="ai-provider-select" class="select">
+                  ${(["anthropic", "openai", "gemini", "openrouter", "ollama", "custom"] as const)
+                    .map(
+                      (p) => `<option value="${escapeHtml(p)}" ${agent.provider === p ? "selected" : ""}>${escapeHtml(p)}</option>`
+                    )
+                    .join("")}
+                </select>
+              </label>
+
+              <label class="field">
+                <span class="field-label">Tier 1 — Builder Model (Design &amp; Features)</span>
+                <input id="ai-builder-model" class="input mono" type="text" value="${escapeHtml(agent.builderModel)}" placeholder="claude-sonnet-4-6" />
+              </label>
+
+              <label class="field">
+                <span class="field-label">Tier 2 — Guard Model (Auto-Review &amp; Self-Heal)</span>
+                <input id="ai-guard-model" class="input mono" type="text" value="${escapeHtml(agent.guardModel)}" placeholder="claude-haiku-4-5" />
+              </label>
+
+              <label class="field">
+                <span class="field-label">Ollama Base URL (Optional)</span>
+                <input id="ai-ollama-url" class="input mono" type="url" value="${escapeHtml(agent.ollamaBaseUrl ?? "")}" placeholder="http://ollama.example.internal:11434" />
+              </label>
+
+              <label class="field">
+                <span class="field-label">Custom Base URL / Command (Optional)</span>
+                <input id="ai-custom-url" class="input mono" type="text" value="${escapeHtml(agent.customBaseUrl ?? agent.customCommand ?? "")}" placeholder="https://api.example.com/v1 or custom-cli --json" />
+              </label>
+            </div>
+
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
+              <div style="display:flex;flex-wrap:wrap;gap:16px;">
+                <label class="check-row">
+                  <input id="ai-auto-review" type="checkbox" ${agent.autoReviewEnabled ? "checked" : ""} />
+                  <span>Automatic Security Check after commits</span>
+                </label>
+                <label class="check-row">
+                  <input id="ai-auto-heal" type="checkbox" ${agent.autoHealEnabled ? "checked" : ""} />
+                  <span>Automatic Self-Healing with Circuit Breaker</span>
+                </label>
+              </div>
+              <button type="submit" class="btn btn-primary">Save AI Config</button>
+            </div>
+          </form>
+
+          <div class="divider"></div>
+
+          <div>
+            <div style="font-size:12.5px;font-weight:600;margin-bottom:8px;">1-Click CLI Tool Manager (<span class="mono">/app/data/studio/tools</span>)</div>
+            <div class="cli-tools-list">
+              ${cliTools
+                .map(
+                  (tool) => `
+                <div class="cli-tool-row">
+                  <div style="min-width:0;">
+                    <div class="cli-tool-name">${escapeHtml(tool.name)}</div>
+                    <div class="cli-tool-meta">
+                      ${
+                        tool.installed
+                          ? `<span style="color:var(--success);">Ready (${escapeHtml(tool.source)})</span>`
+                          : `<span>Not installed</span>`
+                      }
+                      ${tool.supportsSubscriptionLogin ? " · OAuth / API key" : ""}
+                    </div>
+                  </div>
+                  <button type="button" class="btn btn-sm ${tool.installed ? "" : "btn-primary"}" data-install-cli="${escapeHtml(tool.id)}" ${state.installingCliId === tool.id ? "disabled" : ""}>
+                    ${icon(tool.installed ? "refresh" : "download", 12)}
+                    <span>${state.installingCliId === tool.id ? "Installing…" : tool.installed ? "Update" : "Install"}</span>
+                  </button>
+                </div>
+              `
+                )
+                .join("")}
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. Daily Budget Cap -->
+        <section class="card card-pad" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="toolbar-row">
+            <div>
+              <h2 class="card-title">3. Daily AI Budget Cap</h2>
+              <p class="card-desc">Autonomous security checks and self-healing pause automatically if today's spend reaches this limit.</p>
+            </div>
+            <span id="budget-cap-readout" class="pill pill-accent tabular">${escapeHtml(formatUsd(config.dailyBudgetUsd))} / day</span>
+          </div>
+
+          <input id="budget-cap-slider" class="range-input" type="range" min="0.5" max="25" step="0.5" value="${escapeHtml(config.dailyBudgetUsd)}" />
+          <div class="budget-bar">
+            <div class="budget-bar-fill ${budgetFillClass}" style="width:${escapeHtml(pct)}%;"></div>
+          </div>
+
+          <div class="toolbar-row" style="font-size:12px;color:var(--ink-muted);">
+            <span class="tabular">Today: <strong>${escapeHtml(formatUsd(budget.todayUsd))}</strong> (${escapeHtml(budget.runCountToday)} runs) · All-time: ${escapeHtml(formatUsd(budget.totalUsd))}</span>
+            <button id="btn-save-budget" type="button" class="btn btn-sm btn-primary">Save Budget Cap</button>
+          </div>
+        </section>
+
+        <!-- 4. Secret Vault Manager -->
+        <section class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">4. Secret Vault (AES-256-GCM)</h2>
+              <p class="card-desc">Store LLM API keys and app secrets safely. Values are write-only and never exposed to app code.</p>
+            </div>
+          </div>
+
+          <div class="card-pad" style="display:flex;flex-direction:column;gap:14px;">
+            <form id="secret-add-form" class="toolbar-row" style="align-items:flex-end;">
+              <label class="field" style="flex:1;min-width:190px;">
+                <span class="field-label">Secret Name</span>
+                <input id="secret-name-input" class="input mono" type="text" value="${escapeHtml(state.draftSecretName)}" placeholder="ANTHROPIC_API_KEY" required />
+              </label>
+              <label class="field" style="flex:2;min-width:220px;">
+                <span class="field-label">Secret Value</span>
+                <input id="secret-value-input" class="input mono" type="password" value="${escapeHtml(state.draftSecretValue)}" placeholder="sk-…" required autocomplete="off" />
+              </label>
+              <button type="submit" class="btn btn-primary">
+                ${icon("key", 14)}
+                <span>Save Secret</span>
+              </button>
+            </form>
+
+            <div style="display:flex;flex-wrap:wrap;gap:6px;">
+              ${["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"].map(
+                (name) =>
+                  `<button type="button" class="quick-chip mono" data-secret-preset="${escapeHtml(name)}">${escapeHtml(name)}</button>`
+              ).join("")}
+            </div>
+          </div>
+
+          ${
+            secrets.length === 0
+              ? `<div class="empty-state" style="border-top:1px solid var(--border);">No secrets stored in vault yet.</div>`
+              : `
+            <div class="data-table-wrap" style="border-top:1px solid var(--border);">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Secret Name</th>
+                    <th>Stored Value</th>
+                    <th>Last Updated</th>
+                    <th style="text-align:right;">Remove</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${secrets
+                    .map(
+                      (s) => `
+                    <tr>
+                      <td class="mono" style="font-weight:600;">${escapeHtml(s.name)}</td>
+                      <td class="mono tabular" style="color:var(--ink-muted);">•••••••• (${escapeHtml(s.valueLength)} chars)</td>
+                      <td class="timestamp">${escapeHtml(formatDateTime(s.updatedAt))}</td>
+                      <td style="text-align:right;">
+                        <button type="button" class="btn btn-sm btn-danger" data-delete-secret="${escapeHtml(s.name)}" aria-label="Delete ${escapeHtml(s.name)}">
+                          ${icon("trash", 12)}
+                        </button>
+                      </td>
+                    </tr>
+                  `
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `
+          }
+        </section>
+
+        <!-- 5. Zero Lock-in Export -->
+        <section class="card card-pad toolbar-row">
+          <div>
+            <h2 class="card-title">5. Standalone App Export (.tar.gz)</h2>
+            <p class="card-desc">Download your complete OpenResty/Lapis app, SQLite database, and Dockerfile anytime — zero lock-in.</p>
+          </div>
+          <button id="btn-download-tar" type="button" class="btn">
+            ${icon("download", 14)}
+            <span>Download .tar.gz</span>
+          </button>
+        </section>
+      </div>
+    </div>
+  `;
+
+  main.querySelectorAll<HTMLButtonElement>("[data-access-mode]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const mode = btn.dataset.accessMode as AccessMode;
+      const suggestedPublish: PublishMode = mode === "only_me" ? "turbo" : "safe";
+      try {
+        const res = await studioApi.saveSettings({
+          accessMode: mode,
+          publishMode: suggestedPublish
+        });
+        b.config = res.config;
+        if (res.health) b.health = res.health;
+        renderTopbar();
+        renderMainBody();
+        addToast(`Access updated to "${mode.replace("_", " ")}".`, "success");
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to update access mode.", "danger");
+      }
+    });
+  });
+
+  document.getElementById("site-password-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const val = (document.getElementById("site-password-input") as HTMLInputElement).value;
+    if (!val.trim()) {
+      addToast("Please enter a passphrase first.", "warning");
+      return;
+    }
+    try {
+      const res = await studioApi.saveSettings({ accessMode: "password", sitePassword: val });
+      b.config = res.config;
+      state.draftSitePassword = "";
+      addToast("Site passphrase updated.", "success");
+      renderMainBody();
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Failed to save passphrase.", "danger");
+    }
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-publish-mode]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const publishMode = btn.dataset.publishMode as PublishMode;
+      try {
+        const res = await studioApi.saveSettings({ publishMode });
+        b.config = res.config;
+        renderTopbar();
+        renderMainBody();
+        addToast(
+          publishMode === "safe"
+            ? "Safe Mode enabled: review changes in Preview before publishing."
+            : "Instant Live enabled: validated changes go live automatically.",
+          "success"
+        );
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to switch publishing mode.", "danger");
+      }
+    });
+  });
+
+  document.getElementById("site-meta-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const siteName = (document.getElementById("settings-site-name") as HTMLInputElement).value.trim() || config.siteName;
+    const hostsRaw = (document.getElementById("settings-allowed-hosts") as HTMLInputElement).value;
+    const allowedInternalHosts = hostsRaw
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const safeMode = (document.getElementById("settings-safe-mode") as HTMLInputElement).checked;
+    const mailEnabled = (document.getElementById("settings-mail-enabled") as HTMLInputElement).checked;
+
+    try {
+      const res = await studioApi.saveSettings({ siteName, allowedInternalHosts, safeMode, mailEnabled });
+      b.config = res.config;
+      renderTopbar();
+      renderMainBody();
+      addToast("Site settings saved.", "success");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Failed to save site settings.", "danger");
+    }
+  });
+
+  document.getElementById("ai-settings-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const adapter = (document.getElementById("ai-adapter-select") as HTMLSelectElement).value as AgentAdapterId;
+    const provider = (document.getElementById("ai-provider-select") as HTMLSelectElement).value as AgentConfig["provider"];
+    const builderModel = (document.getElementById("ai-builder-model") as HTMLInputElement).value.trim();
+    const guardModel = (document.getElementById("ai-guard-model") as HTMLInputElement).value.trim();
+    const ollamaBaseUrl = (document.getElementById("ai-ollama-url") as HTMLInputElement).value.trim() || undefined;
+    const customInput = (document.getElementById("ai-custom-url") as HTMLInputElement).value.trim();
+    const autoReviewEnabled = (document.getElementById("ai-auto-review") as HTMLInputElement).checked;
+    const autoHealEnabled = (document.getElementById("ai-auto-heal") as HTMLInputElement).checked;
+
+    try {
+      const res = await studioApi.saveSettings({
+        agentConfig: {
+          adapter,
+          provider,
+          builderModel: builderModel || agent.builderModel,
+          guardModel: guardModel || agent.guardModel,
+          ollamaBaseUrl,
+          customBaseUrl: customInput.startsWith("http") ? customInput : undefined,
+          customCommand: customInput && !customInput.startsWith("http") ? customInput : undefined,
+          autoReviewEnabled,
+          autoHealEnabled
+        }
+      });
+      b.config = res.config;
+      renderTopbar();
+      renderMainBody();
+      addToast("AI adapter & model configuration saved.", "success");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Failed to save AI configuration.", "danger");
+    }
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-install-cli]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const id = btn.dataset.installCli as CliToolStatus["id"];
+      state.installingCliId = id;
+      renderMainBody();
+      try {
+        const res = await studioApi.installCliTool(id);
+        if (res.cliTools) b.cliTools = res.cliTools;
+        else if (res.tool) {
+          b.cliTools = b.cliTools.map((t) => (t.id === res.tool!.id ? res.tool! : t));
+        }
+        addToast(res.message || `${id} is ready.`, "success");
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : `Failed to install ${id}.`, "danger");
+      } finally {
+        state.installingCliId = null;
+        renderMainBody();
+      }
+    });
+  });
+
+  document.getElementById("budget-cap-slider")?.addEventListener("input", (e) => {
+    const val = Number((e.target as HTMLInputElement).value);
+    const readout = document.getElementById("budget-cap-readout");
+    if (readout) readout.textContent = `${formatUsd(val)} / day`;
+  });
+
+  document.getElementById("btn-save-budget")?.addEventListener("click", async () => {
+    const slider = document.getElementById("budget-cap-slider") as HTMLInputElement | null;
+    if (!slider) return;
+    const dailyBudgetUsd = Number(slider.value);
+    try {
+      const res = await studioApi.saveSettings({ dailyBudgetUsd });
+      b.config = res.config;
+      if (res.budget) b.budget = res.budget;
+      else b.budget.dailyCapUsd = dailyBudgetUsd;
+      renderTopbar();
+      renderMainBody();
+      addToast(`Daily budget cap set to ${formatUsd(dailyBudgetUsd)}.`, "success");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Failed to save budget cap.", "danger");
+    }
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-secret-preset]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.draftSecretName = btn.dataset.secretPreset ?? "";
+      const inp = document.getElementById("secret-name-input") as HTMLInputElement | null;
+      if (inp) inp.value = state.draftSecretName;
+      (document.getElementById("secret-value-input") as HTMLInputElement | null)?.focus();
+    });
+  });
+
+  document.getElementById("secret-add-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const name = (document.getElementById("secret-name-input") as HTMLInputElement).value.trim();
+    const value = (document.getElementById("secret-value-input") as HTMLInputElement).value;
+    if (!name || !value) return;
+    try {
+      const res = await studioApi.saveSecret({ name, value });
+      b.secrets = res.secrets;
+      state.draftSecretValue = "";
+      addToast(`Secret ${name} encrypted and saved.`, "success");
+      renderMainBody();
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Failed to save secret.", "danger");
+    }
+  });
+
+  main.querySelectorAll<HTMLButtonElement>("[data-delete-secret]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const name = btn.dataset.deleteSecret ?? "";
+      if (!name) return;
+      btn.disabled = true;
+      try {
+        const res = await studioApi.deleteSecret(name);
+        b.secrets = res.secrets;
+        addToast(`Removed secret ${name}.`, "info");
+        renderMainBody();
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to delete secret.", "danger");
+        btn.disabled = false;
+      }
+    });
+  });
+
+  document.getElementById("btn-open-ai-profile-export")?.addEventListener("click", () => {
+    state.modal = { kind: "ai_profile", mode: "export", exportedText: "" };
+    renderModal();
+  });
+
+  document.getElementById("btn-open-ai-profile-import")?.addEventListener("click", () => {
+    state.modal = { kind: "ai_profile", mode: "import", exportedText: "" };
+    renderModal();
+  });
+
+  document.getElementById("btn-download-tar")?.addEventListener("click", async () => {
+    try {
+      const { blob, filename } = await studioApi.downloadStandaloneArchive();
+      triggerBlobDownload(blob, filename);
+      addToast(`Downloading ${filename}…`, "success");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Export archive failed.", "danger");
+    }
+  });
+}
+
+// ==================== EXPERT MODE DRAWER (</>) ====================
+
+async function toggleExpertDrawer(): Promise<void> {
+  state.expertOpen = !state.expertOpen;
+  renderTopbar();
+  renderExpertDrawer();
+  if (state.expertOpen && !state.filesLoaded) {
+    await loadExpertFiles();
+  }
+}
+
+async function openDiffInExpert(sha: string): Promise<void> {
+  state.expertOpen = true;
+  state.expertTab = "diff";
+  state.diffSha = sha;
+  state.diffLoading = true;
+  state.diffText = "";
+  renderTopbar();
+  renderExpertDrawer();
+  try {
+    const res = await studioApi.getCheckpointDiff(sha);
+    state.diffText = res.diff;
+  } catch (err) {
+    state.diffText = err instanceof Error ? `Error loading diff: ${err.message}` : "Failed to load diff.";
+  } finally {
+    state.diffLoading = false;
+    if (state.expertOpen && state.expertTab === "diff") renderExpertBody();
+  }
+}
+
+async function loadExpertFiles(): Promise<void> {
+  try {
+    state.files = await studioApi.listFiles();
+    state.filesLoaded = true;
+    if (!state.activeFilePath && state.files.length > 0) {
+      const preferred =
+        state.files.find((f) => f.path === "app.lua") ??
+        state.files.find((f) => f.path === "AGENTS.md") ??
+        state.files[0];
+      await openExpertFile(preferred.path);
+    } else if (state.expertOpen) {
+      renderExpertBody();
+    }
+  } catch (err) {
+    addToast(err instanceof Error ? err.message : "Failed to load file tree.", "danger");
+  }
+}
+
+async function openExpertFile(path: string): Promise<void> {
+  state.activeFilePath = path;
+  state.gateResult = null;
+  try {
+    const res = await studioApi.getFileContent(path);
+    state.activeFileContent = res.content;
+    state.activeFileDirty = false;
+  } catch (err) {
+    state.activeFileContent = "";
+    addToast(err instanceof Error ? err.message : `Failed to load ${path}.`, "danger");
+  }
+  if (state.expertOpen && state.expertTab === "files") {
+    renderExpertBody();
+  }
+}
+
+function renderExpertDrawer(): void {
+  const root = document.getElementById("expert-root");
+  if (!root) return;
+
+  if (!state.expertOpen) {
+    root.innerHTML = "";
+    return;
+  }
+
+  root.innerHTML = `
+    <div id="expert-backdrop" class="drawer-backdrop">
+      <aside class="drawer-panel is-wide" role="dialog" aria-label="Expert Mode">
+        <div class="drawer-head">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
+            <span style="font-weight:600;font-size:14px;display:inline-flex;align-items:center;gap:6px;">
+              ${icon("code", 15)} Expert Mode
+            </span>
+            <div class="subtabs">
+              <button type="button" class="subtab ${state.expertTab === "files" ? "is-active" : ""}" data-expert-tab="files">
+                ${icon("file", 13)} Code &amp; Lua Gate
+              </button>
+              <button type="button" class="subtab ${state.expertTab === "diff" ? "is-active" : ""}" data-expert-tab="diff">
+                ${icon("clock", 13)} Commit Diff
+              </button>
+              <button type="button" class="subtab ${state.expertTab === "logs" ? "is-active" : ""}" data-expert-tab="logs">
+                ${icon("terminal", 13)} CLI Logs &amp; Self-Heal
+              </button>
+            </div>
+          </div>
+          <button id="btn-close-expert" type="button" class="btn btn-ghost btn-icon" aria-label="Close Expert Mode">
+            ${icon("x", 16)}
+          </button>
+        </div>
+
+        <div id="expert-body" style="flex:1;min-height:0;display:flex;flex-direction:column;"></div>
+      </aside>
+    </div>
+  `;
+
+  document.getElementById("expert-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) {
+      state.expertOpen = false;
+      renderTopbar();
+      renderExpertDrawer();
+    }
+  });
+  document.getElementById("btn-close-expert")?.addEventListener("click", () => {
+    state.expertOpen = false;
+    renderTopbar();
+    renderExpertDrawer();
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-expert-tab]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      state.expertTab = btn.dataset.expertTab as ExpertSubTab;
+      renderExpertDrawer();
+      if (state.expertTab === "files" && !state.filesLoaded) {
+        await loadExpertFiles();
+      } else if (state.expertTab === "diff" && !state.diffSha && state.bootstrap?.checkpoints[0]) {
+        await openDiffInExpert(state.bootstrap.checkpoints[0].sha);
+      }
+    });
+  });
+
+  renderExpertBody();
+}
+
+function renderExpertBody(): void {
+  const body = document.getElementById("expert-body");
+  const b = state.bootstrap;
+  if (!body || !b) return;
+
+  if (state.expertTab === "files") {
+    body.innerHTML = `
+      <div class="expert-split">
+        <div class="expert-file-list" aria-label="Application Files">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 6px 6px;font-size:11px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;">
+            <span>App Files</span>
+            <button id="btn-refresh-files" type="button" class="btn btn-ghost btn-icon btn-sm" title="Refresh files">${icon("refresh", 12)}</button>
+          </div>
+          ${
+            state.files.length === 0
+              ? `<div style="padding:10px;font-size:12px;color:var(--ink-muted);">No files listed.</div>`
+              : state.files
+                  .map(
+                    (f) => `
+                <button type="button" class="expert-file-btn ${f.path === state.activeFilePath ? "is-active" : ""}" data-open-file="${escapeHtml(f.path)}" title="${escapeHtml(f.path)}">
+                  ${icon("file", 12)}
+                  <span>${escapeHtml(f.path)}</span>
+                </button>
+              `
+                  )
+                  .join("")
+          }
+        </div>
+
+        <div class="expert-editor-pane">
+          <div class="expert-editor-bar">
+            <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+              <span class="mono" style="font-size:12.5px;font-weight:600;">${escapeHtml(state.activeFilePath || "No file selected")}</span>
+              ${state.activeFileDirty ? `<span class="pill pill-warning">Unsaved</span>` : ""}
+            </div>
+            <button id="btn-save-file" type="button" class="btn btn-sm btn-primary" ${!state.activeFilePath || state.fileSaving ? "disabled" : ""}>
+              ${icon("check", 13)}
+              <span>${state.fileSaving ? "Validating…" : "Save & Validate"}</span>
+            </button>
+          </div>
+
+          <textarea id="expert-code-editor" class="code-editor" spellcheck="false" ${!state.activeFilePath ? "disabled" : ""}>${escapeHtml(state.activeFileContent)}</textarea>
+
+          ${state.gateResult ? renderLuaGateHtml(state.gateResult) : ""}
+        </div>
+      </div>
+    `;
+
+    document.getElementById("btn-refresh-files")?.addEventListener("click", () => {
+      void loadExpertFiles();
+    });
+
+    body.querySelectorAll<HTMLButtonElement>("[data-open-file]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const path = btn.dataset.openFile ?? "";
+        if (path) void openExpertFile(path);
+      });
+    });
+
+    document.getElementById("expert-code-editor")?.addEventListener("input", (e) => {
+      state.activeFileContent = (e.target as HTMLTextAreaElement).value;
+      state.activeFileDirty = true;
+    });
+
+    document.getElementById("btn-save-file")?.addEventListener("click", async () => {
+      if (!state.activeFilePath) return;
+      state.fileSaving = true;
+      renderExpertBody();
+      try {
+        const res = await studioApi.saveFileContent(state.activeFilePath, state.activeFileContent);
+        state.gateResult = res.gate ?? null;
+        if (res.ok) {
+          state.activeFileDirty = false;
+          if (res.checkpoint) {
+            b.checkpoints = [res.checkpoint, ...b.checkpoints.filter((c) => c.sha !== res.checkpoint!.sha)];
+          }
+          addToast(`Saved ${state.activeFilePath}.`, "success");
+          reloadPreviewIframe();
+        } else {
+          addToast(res.error || "Lua Gate blocked saving this file.", "danger");
+        }
+      } catch (err) {
+        if (err instanceof ApiError && err.details && typeof err.details.gate === "object" && err.details.gate !== null) {
+          state.gateResult = err.details.gate as LuaGateResult;
+        }
+        addToast(err instanceof Error ? err.message : "Failed to save file.", "danger");
+      } finally {
+        state.fileSaving = false;
+        renderExpertBody();
+      }
+    });
+    return;
+  }
+
+  if (state.expertTab === "diff") {
+    const checkpoints = b.checkpoints ?? [];
+    body.innerHTML = `
+      <div class="expert-editor-bar">
+        <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:0;">
+          <span class="field-label">Checkpoint:</span>
+          <select id="diff-sha-select" class="select mono" style="max-width:440px;">
+            ${
+              checkpoints.length === 0
+                ? `<option value="">No checkpoints available</option>`
+                : checkpoints
+                    .map(
+                      (cp) =>
+                        `<option value="${escapeHtml(cp.sha)}" ${cp.sha === state.diffSha ? "selected" : ""}>${escapeHtml(cp.shortSha || cp.sha.slice(0, 7))} — ${escapeHtml(cp.subject)}</option>`
+                    )
+                    .join("")
+            }
+          </select>
+        </div>
+      </div>
+      <pre class="diff-view">${state.diffLoading ? "Loading commit diff…" : formatDiffHtml(state.diffText)}</pre>
+    `;
+
+    document.getElementById("diff-sha-select")?.addEventListener("change", (e) => {
+      const sha = (e.target as HTMLSelectElement).value;
+      if (sha) void openDiffInExpert(sha);
+    });
+    return;
+  }
+
+  body.innerHTML = `
+    <div class="expert-editor-bar">
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="card-title" style="font-size:12.5px;">Live CLI Output &amp; Self-Heal Diagnostics</span>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button id="btn-clear-cli-logs" type="button" class="btn btn-sm">Clear Logs</button>
+        <button id="btn-trigger-drill" type="button" class="btn btn-sm btn-primary" ${state.drillRunning ? "disabled" : ""}>
+          ${icon("heart-pulse", 13)}
+          <span>${state.drillRunning ? "Running Drill…" : "Test Self-Heal & Circuit Breaker"}</span>
+        </button>
+      </div>
+    </div>
+
+    ${
+      state.errorEvents.length > 0
+        ? `
+      <div style="padding:10px 14px;border-bottom:1px solid var(--border);background:var(--surface);display:flex;flex-direction:column;gap:6px;max-height:170px;overflow-y:auto;">
+        <div class="field-label">Recent Error Events &amp; Circuit Breaker State</div>
+        ${state.errorEvents
+          .map(
+            (ev) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;">
+            <span class="mono">${escapeHtml(ev.source)} · ${escapeHtml(ev.route)} · ${escapeHtml(ev.errorClass)}: ${escapeHtml(ev.message)}</span>
+            <span class="pill ${ev.circuitState === "tripped" ? "pill-danger" : ev.circuitState === "healed" ? "pill-success" : "pill-warning"} tabular">
+              ${escapeHtml(ev.circuitState)} (${escapeHtml(ev.attemptCount)}/3)
+            </span>
+          </div>
+        `
+          )
+          .join("")}
+      </div>
+    `
+        : ""
+    }
+
+    <pre id="expert-cli-stream" class="cli-stream">${escapeHtml(
+      state.cliLogs.length > 0
+        ? state.cliLogs.join("\n")
+        : "Waiting for CLI stream events… Run a prompt in Design or trigger a self-heal drill above."
+    )}</pre>
+  `;
+
+  document.getElementById("btn-clear-cli-logs")?.addEventListener("click", () => {
+    state.cliLogs = [];
+    renderExpertBody();
+  });
+
+  document.getElementById("btn-trigger-drill")?.addEventListener("click", async () => {
+    state.drillRunning = true;
+    renderExpertBody();
+    try {
+      const res = await studioApi.triggerSelfHealDrill();
+      if (res.health) b.health = res.health;
+      if (res.events) state.errorEvents = res.events;
+      if (res.cards) {
+        for (const c of res.cards) b.cards = upsertById(b.cards, c);
+      }
+      renderTopbar();
+      if (state.activeTab === "design") renderChatFeed();
+      addToast(res.message || "Self-heal & circuit breaker drill started.", "warning");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Drill failed.", "danger");
+    } finally {
+      state.drillRunning = false;
+      renderExpertBody();
+    }
+  });
+}
+
+function renderLuaGateHtml(gate: LuaGateResult): string {
+  return `
+    <div class="gate-banner ${gate.passed ? "is-pass" : "is-block"}">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <strong>${gate.passed ? "Pre-Serve Lua Gate Passed" : "Pre-Serve Lua Gate Blocked Save"}</strong>
+        <span class="mono tabular">${escapeHtml(gate.durationMs)} ms</span>
+      </div>
+      ${gate.blocks
+        .map(
+          (issue) =>
+            `<div style="color:var(--danger);">[BLOCK ${escapeHtml(issue.code)}] ${escapeHtml(issue.file)}${issue.line ? `:${escapeHtml(issue.line)}` : ""} — ${escapeHtml(issue.message)}</div>`
+        )
+        .join("")}
+      ${gate.warnings
+        .map(
+          (issue) =>
+            `<div style="color:var(--warning);">[WARN ${escapeHtml(issue.code)}] ${escapeHtml(issue.file)}${issue.line ? `:${escapeHtml(issue.line)}` : ""} — ${escapeHtml(issue.message)}</div>`
+        )
+        .join("")}
+    </div>
+  `;
+}
+
+function formatDiffHtml(diff: string): string {
+  if (!diff.trim()) return `<span style="color:var(--ink-muted);">No changes in this commit diff.</span>`;
+  return diff
+    .split("\n")
+    .map((line) => {
+      const esc = escapeHtml(line);
+      if (line.startsWith("+") && !line.startsWith("+++")) return `<span class="diff-line diff-add">${esc}</span>`;
+      if (line.startsWith("-") && !line.startsWith("---")) return `<span class="diff-line diff-del">${esc}</span>`;
+      if (line.startsWith("@@")) return `<span class="diff-line diff-hunk">${esc}</span>`;
+      return `<span class="diff-line">${esc}</span>`;
+    })
+    .join("");
+}
+
+// ==================== MODALS (ONBOARDING, 2-WAY RESTORE, DATA/MAIL/PROFILE) ====================
+
+function renderModal(): void {
+  const root = document.getElementById("modal-root");
+  if (!root) return;
+
+  const m = state.modal;
+  if (m.kind === "none") {
+    root.innerHTML = "";
+    return;
+  }
+
+  if (m.kind === "onboarding") {
+    renderOnboardingModal(root, m.step);
+    return;
+  }
+
+  if (m.kind === "restore") {
+    const cp = m.checkpoint;
+    const hasDb = Boolean(cp.snapshotDb);
+    root.innerHTML = `
+      <div id="modal-backdrop" class="modal-backdrop">
+        <div class="modal-dialog" role="dialog" aria-label="Restore Version">
+          <div class="modal-head">
+            <div>
+              <h2 class="modal-title">Restore Saved Version</h2>
+              <div class="card-desc">${escapeHtml(formatDateTime(cp.createdAt))} · <span class="sha-badge">${escapeHtml(cp.shortSha || cp.sha.slice(0, 7))}</span></div>
+            </div>
+            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+          </div>
+          <div class="modal-body">
+            <div style="font-size:13px;"><strong>${escapeHtml(cp.subject)}</strong></div>
+
+            <button id="btn-restore-code-only" type="button" class="restore-choice is-recommended">
+              <div class="restore-choice-title">${icon("sparkles", 14)} Design &amp; Features Only (Recommended)</div>
+              <div class="restore-choice-desc">Restores your pages, styles, and Lua code while keeping all submitted user records and database entries intact.</div>
+            </button>
+
+            <button id="btn-restore-full" type="button" class="restore-choice" ${hasDb ? "" : "disabled"}>
+              <div class="restore-choice-title">${icon("undo", 14)} Full Rollback: Code + Database</div>
+              <div class="restore-choice-desc">
+                ${
+                  hasDb
+                    ? `Atomically restores code and database snapshot (${escapeHtml(cp.snapshotDb)}${cp.snapshotBytes ? ` · ${escapeHtml(formatBytes(cp.snapshotBytes))}` : ""}).`
+                    : "No database snapshot was captured for this checkpoint."
+                }
+              </div>
+            </button>
+          </div>
+          <div class="modal-foot">
+            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
+          </div>
+        </div>
+      </div>
+    `;
+    bindModalClose();
+
+    const runRestore = async (mode: RestoreMode) => {
+      try {
+        const res = await studioApi.restore({ sha: cp.sha, mode });
+        if (state.bootstrap) {
+          if (res.config) state.bootstrap.config = res.config;
+          if (res.health) state.bootstrap.health = res.health;
+          if (res.theme) {
+            state.bootstrap.theme = normalizeThemeTokens(res.theme);
+            state.draftTheme = state.bootstrap.theme;
+          }
+          if (res.checkpoints) state.bootstrap.checkpoints = res.checkpoints;
+        }
+        state.modal = { kind: "none" };
+        renderTopbar();
+        renderMainBody();
+        renderModal();
+        reloadPreviewIframe();
+        addToast(
+          mode === "code_only"
+            ? "Restored design & features — database records stayed intact."
+            : "Full rollback complete (code + database snapshot restored).",
+          "success"
+        );
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Restore failed.", "danger");
+      }
+    };
+
+    document.getElementById("btn-restore-code-only")?.addEventListener("click", () => void runRestore("code_only"));
+    document.getElementById("btn-restore-full")?.addEventListener("click", () => void runRestore("code_and_data"));
+    return;
+  }
+
+  if (m.kind === "create_user") {
+    root.innerHTML = `
+      <div id="modal-backdrop" class="modal-backdrop">
+        <form id="create-user-form" class="modal-dialog" role="dialog" aria-label="Create Site User">
+          <div class="modal-head">
+            <h2 class="modal-title">Create Site User</h2>
+            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+          </div>
+          <div class="modal-body">
+            <label class="field">
+              <span class="field-label">Display Name</span>
+              <input id="cu-name" class="input" type="text" required placeholder="Anna Schmidt" />
+            </label>
+            <label class="field">
+              <span class="field-label">Email</span>
+              <input id="cu-email" class="input" type="email" required placeholder="anna@example.com" />
+            </label>
+            <label class="field">
+              <span class="field-label">Role</span>
+              <select id="cu-role" class="select">
+                <option value="member">Member</option>
+                <option value="admin">Admin</option>
+              </select>
+            </label>
+            <label class="field">
+              <span class="field-label">Initial Password</span>
+              <input id="cu-password" class="input" type="password" required minlength="8" placeholder="Minimum 8 characters" />
+            </label>
+          </div>
+          <div class="modal-foot">
+            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
+            <button type="submit" class="btn btn-primary">Create User</button>
+          </div>
+        </form>
+      </div>
+    `;
+    bindModalClose();
+    document.getElementById("create-user-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const display_name = (document.getElementById("cu-name") as HTMLInputElement).value.trim();
+      const email = (document.getElementById("cu-email") as HTMLInputElement).value.trim();
+      const role = (document.getElementById("cu-role") as HTMLSelectElement).value as "admin" | "member";
+      const password = (document.getElementById("cu-password") as HTMLInputElement).value;
+      try {
+        const res = await studioApi.createUser({ email, display_name, role, password });
+        if (res.users) state.users = res.users;
+        else state.users = await studioApi.listUsers();
+        state.modal = { kind: "none" };
+        renderModal();
+        renderMainBody();
+        addToast(`Created user ${email}.`, "success");
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to create user.", "danger");
+      }
+    });
+    return;
+  }
+
+  if (m.kind === "reset_password") {
+    root.innerHTML = `
+      <div id="modal-backdrop" class="modal-backdrop">
+        <form id="reset-pw-form" class="modal-dialog" role="dialog" aria-label="Reset Password">
+          <div class="modal-head">
+            <h2 class="modal-title">Reset Password</h2>
+            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+          </div>
+          <div class="modal-body">
+            <div style="font-size:12.5px;color:var(--ink-secondary);">Set a new password for <strong>${escapeHtml(m.user.email)}</strong>.</div>
+            <label class="field">
+              <span class="field-label">New Password</span>
+              <input id="rp-password" class="input" type="password" required minlength="8" placeholder="Minimum 8 characters" />
+            </label>
+          </div>
+          <div class="modal-foot">
+            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
+            <button type="submit" class="btn btn-primary">Save Password</button>
+          </div>
+        </form>
+      </div>
+    `;
+    bindModalClose();
+    document.getElementById("reset-pw-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const password = (document.getElementById("rp-password") as HTMLInputElement).value;
+      try {
+        await studioApi.updateUser({ id: m.user.id, password });
+        state.modal = { kind: "none" };
+        renderModal();
+        addToast(`Password reset for ${m.user.email}.`, "success");
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to reset password.", "danger");
+      }
+    });
+    return;
+  }
+
+  if (m.kind === "delete_user") {
+    root.innerHTML = `
+      <div id="modal-backdrop" class="modal-backdrop">
+        <div class="modal-dialog" role="dialog" aria-label="Delete User">
+          <div class="modal-head">
+            <h2 class="modal-title">Delete Site User?</h2>
+            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+          </div>
+          <div class="modal-body">
+            <div>Remove <strong>${escapeHtml(m.user.display_name)}</strong> (<span class="mono">${escapeHtml(m.user.email)}</span>) from <code class="mono">_aloha_users</code>?</div>
+          </div>
+          <div class="modal-foot">
+            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
+            <button id="btn-confirm-del-user" type="button" class="btn btn-danger">Delete User</button>
+          </div>
+        </div>
+      </div>
+    `;
+    bindModalClose();
+    document.getElementById("btn-confirm-del-user")?.addEventListener("click", async () => {
+      try {
+        const res = await studioApi.deleteUser(m.user.id);
+        if (res.users) state.users = res.users;
+        else state.users = state.users.filter((u) => u.id !== m.user.id);
+        state.modal = { kind: "none" };
+        renderModal();
+        renderMainBody();
+        addToast(`Deleted user ${m.user.email}.`, "info");
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to delete user.", "danger");
+      }
+    });
+    return;
+  }
+
+  if (m.kind === "add_row") {
+    const editableCols = m.table.columns.filter((c) => !(c.pk && c.type.toUpperCase().includes("INT")));
+    const colsToShow = editableCols.length > 0 ? editableCols : m.table.columns;
+    root.innerHTML = `
+      <div id="modal-backdrop" class="modal-backdrop">
+        <form id="add-row-form" class="modal-dialog" role="dialog" aria-label="Add Row">
+          <div class="modal-head">
+            <h2 class="modal-title">Add Row to ${escapeHtml(m.table.name)}</h2>
+            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+          </div>
+          <div class="modal-body">
+            ${colsToShow
+              .map(
+                (col) => `
+              <label class="field">
+                <span class="field-label">${escapeHtml(col.name)} <span style="color:var(--ink-faint);">(${escapeHtml(col.type || "TEXT")}${col.notnull ? ", required" : ""})</span></span>
+                <input class="input" type="text" data-add-col="${escapeHtml(col.name)}" ${col.notnull ? "required" : ""} />
+              </label>
+            `
+              )
+              .join("")}
+          </div>
+          <div class="modal-foot">
+            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
+            <button type="submit" class="btn btn-primary">Add Row</button>
+          </div>
+        </form>
+      </div>
+    `;
+    bindModalClose();
+    document.getElementById("add-row-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const values: Record<string, unknown> = {};
+      root.querySelectorAll<HTMLInputElement>("[data-add-col]").forEach((inp) => {
+        const col = inp.dataset.addCol;
+        if (col && inp.value !== "") values[col] = inp.value;
+      });
+      try {
+        await studioApi.createTableRow(m.table.name, values);
+        state.modal = { kind: "none" };
+        renderModal();
+        await loadSelectedTableRows();
+        state.tables = await studioApi.listTables();
+        renderMainBody();
+        addToast(`Added row to ${m.table.name}.`, "success");
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to add row.", "danger");
+      }
+    });
+    return;
+  }
+
+  if (m.kind === "import_csv") {
+    root.innerHTML = `
+      <div id="modal-backdrop" class="modal-backdrop">
+        <form id="import-csv-form" class="modal-dialog is-lg" role="dialog" aria-label="Import CSV">
+          <div class="modal-head">
+            <h2 class="modal-title">Import CSV into ${escapeHtml(m.table)}</h2>
+            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+          </div>
+          <div class="modal-body">
+            <label class="field">
+              <span class="field-label">Upload CSV File</span>
+              <input id="csv-file-input" class="input" type="file" accept=".csv,text/csv" />
+            </label>
+            <label class="field">
+              <span class="field-label">Or Paste CSV Data (first row must be column headers)</span>
+              <textarea id="csv-text-input" class="textarea mono" rows="7" placeholder="name,email,role&#10;Anna,anna@example.com,member" required></textarea>
+            </label>
+          </div>
+          <div class="modal-foot">
+            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
+            <button type="submit" class="btn btn-primary">Import CSV</button>
+          </div>
+        </form>
+      </div>
+    `;
+    bindModalClose();
+    document.getElementById("csv-file-input")?.addEventListener("change", async (e) => {
+      const file = (e.target as HTMLInputElement).files?.[0];
+      if (!file) return;
+      const text = await file.text();
+      (document.getElementById("csv-text-input") as HTMLTextAreaElement).value = text;
+    });
+    document.getElementById("import-csv-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const csv = (document.getElementById("csv-text-input") as HTMLTextAreaElement).value;
+      try {
+        const res = await studioApi.importTableCsv(m.table, csv);
+        state.modal = { kind: "none" };
+        renderModal();
+        await loadSelectedTableRows();
+        state.tables = await studioApi.listTables();
+        renderMainBody();
+        addToast(`Imported ${res.imported} rows into ${m.table}.`, "success");
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "CSV import failed.", "danger");
+      }
+    });
+    return;
+  }
+
+  if (m.kind === "test_mail") {
+    const b = state.bootstrap;
+    const defaultTo = b?.user.email || b?.config.mailTo || b?.config.mailFrom || "";
+    root.innerHTML = `
+      <div id="modal-backdrop" class="modal-backdrop">
+        <form id="test-mail-form" class="modal-dialog" role="dialog" aria-label="Send Test Email">
+          <div class="modal-head">
+            <h2 class="modal-title">Send Test Email</h2>
+            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+          </div>
+          <div class="modal-body">
+            <label class="field">
+              <span class="field-label">Recipient</span>
+              <input id="tm-to" class="input" type="email" value="${escapeHtml(defaultTo)}" placeholder="you@example.com" required />
+            </label>
+            <label class="field">
+              <span class="field-label">Subject</span>
+              <input id="tm-subject" class="input" type="text" value="ALOHA Studio Mail Test" required />
+            </label>
+            <label class="field">
+              <span class="field-label">Message</span>
+              <textarea id="tm-text" class="textarea" rows="3">Hello from ALOHA Studio! Cloudron outbound mail is connected.</textarea>
+            </label>
+          </div>
+          <div class="modal-foot">
+            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
+            <button type="submit" class="btn btn-primary">${icon("send", 13)} Send Email</button>
+          </div>
+        </form>
+      </div>
+    `;
+    bindModalClose();
+    document.getElementById("test-mail-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const to = (document.getElementById("tm-to") as HTMLInputElement).value.trim();
+      const subject = (document.getElementById("tm-subject") as HTMLInputElement).value.trim();
+      const text = (document.getElementById("tm-text") as HTMLTextAreaElement).value;
+      try {
+        const res = await studioApi.sendTestMail({ to, subject, text });
+        if (res.logs) state.mailLogs = res.logs;
+        else if (res.log) state.mailLogs = [res.log, ...state.mailLogs];
+        state.modal = { kind: "none" };
+        renderModal();
+        renderMainBody();
+        addToast("Test email dispatched.", "success");
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to send test email.", "danger");
+      }
+    });
+    return;
+  }
+
+  if (m.kind === "simulate_inbound_mail") {
+    const b = state.bootstrap;
+    const defaultTo = b?.config.mailTo || b?.config.mailFrom || "inbox@example.com";
+    root.innerHTML = `
+      <div id="modal-backdrop" class="modal-backdrop">
+        <form id="sim-inbound-form" class="modal-dialog" role="dialog" aria-label="Simulate Incoming Email">
+          <div class="modal-head">
+            <h2 class="modal-title">Simulate Incoming Mail (<span class="mono">/_hooks/mail</span>)</h2>
+            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+          </div>
+          <div class="modal-body">
+            <label class="field">
+              <span class="field-label">From Address</span>
+              <input id="sim-from" class="input" type="email" value="member@example.com" required />
+            </label>
+            <label class="field">
+              <span class="field-label">To Address</span>
+              <input id="sim-to" class="input" type="email" value="${escapeHtml(defaultTo)}" required />
+            </label>
+            <label class="field">
+              <span class="field-label">Subject</span>
+              <input id="sim-subject" class="input" type="text" value="Question about Saturday setup" required />
+            </label>
+            <label class="field">
+              <span class="field-label">Body</span>
+              <textarea id="sim-text" class="textarea" rows="3" required>Hi team, can I join the early setup shift at 09:00?</textarea>
+            </label>
+          </div>
+          <div class="modal-foot">
+            <button id="btn-modal-cancel" type="button" class="btn">Cancel</button>
+            <button type="submit" class="btn btn-primary">${icon("mail", 13)} Dispatch Webhook</button>
+          </div>
+        </form>
+      </div>
+    `;
+    bindModalClose();
+    document.getElementById("sim-inbound-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const from = (document.getElementById("sim-from") as HTMLInputElement).value.trim();
+      const to = (document.getElementById("sim-to") as HTMLInputElement).value.trim();
+      const subject = (document.getElementById("sim-subject") as HTMLInputElement).value.trim();
+      const text = (document.getElementById("sim-text") as HTMLTextAreaElement).value;
+      try {
+        const res = await studioApi.simulateInboundMail({ from, to, subject, text });
+        if (res.logs) state.mailLogs = res.logs;
+        else if (res.log) state.mailLogs = [res.log, ...state.mailLogs];
+        state.modal = { kind: "none" };
+        renderModal();
+        renderMainBody();
+        addToast("Simulated incoming email dispatched to /_hooks/mail.", "success");
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Simulation failed.", "danger");
+      }
+    });
+    return;
+  }
+
+  if (m.kind === "ai_profile") {
+    root.innerHTML = `
+      <div id="modal-backdrop" class="modal-backdrop">
+        <div class="modal-dialog is-lg" role="dialog" aria-label="Encrypted AI Profile">
+          <div class="modal-head">
+            <h2 class="modal-title">${m.mode === "export" ? "Export Encrypted AI Profile" : "Import Encrypted AI Profile"}</h2>
+            <button id="btn-modal-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+          </div>
+          <div class="modal-body">
+            <div class="subtabs" style="width:fit-content;">
+              <button type="button" class="subtab ${m.mode === "export" ? "is-active" : ""}" data-profile-mode="export">Export</button>
+              <button type="button" class="subtab ${m.mode === "import" ? "is-active" : ""}" data-profile-mode="import">Import</button>
+            </div>
+
+            ${
+              m.mode === "export"
+                ? `
+              <form id="profile-export-form" style="display:flex;flex-direction:column;gap:12px;">
+                <p class="card-desc">Encrypts your CLI adapter, model tiers, budget defaults, and vault API keys with a transfer passphrase so you can reuse them on another Cloudron ALOHA installation.</p>
+                <label class="field">
+                  <span class="field-label">Transfer Passphrase</span>
+                  <input id="pe-passphrase" class="input" type="password" minlength="6" required placeholder="Choose a temporary passphrase" />
+                </label>
+                <label class="check-row">
+                  <input id="pe-include-secrets" type="checkbox" checked />
+                  <span>Include encrypted API keys from vault</span>
+                </label>
+                <button type="submit" class="btn btn-primary" style="align-self:flex-start;">Generate Encrypted Profile</button>
+              </form>
+              ${
+                m.exportedText
+                  ? `
+                <div class="field">
+                  <div style="display:flex;align-items:center;justify-content:space-between;">
+                    <span class="field-label">Encrypted Profile Bundle</span>
+                    <button id="btn-copy-profile" type="button" class="btn btn-sm">${icon("copy", 12)} Copy</button>
+                  </div>
+                  <textarea id="pe-output" class="textarea mono" rows="5" readonly>${escapeHtml(m.exportedText)}</textarea>
+                </div>
+              `
+                  : ""
+              }
+            `
+                : `
+              <form id="profile-import-form" style="display:flex;flex-direction:column;gap:12px;">
+                <label class="field">
+                  <span class="field-label">Paste Encrypted Profile Bundle</span>
+                  <textarea id="pi-bundle" class="textarea mono" rows="5" required placeholder="Paste exported ALOHA AI profile…"></textarea>
+                </label>
+                <label class="field">
+                  <span class="field-label">Transfer Passphrase</span>
+                  <input id="pi-passphrase" class="input" type="password" required placeholder="Enter export passphrase" />
+                </label>
+                <button type="submit" class="btn btn-primary" style="align-self:flex-start;">Import Profile</button>
+              </form>
+            `
+            }
+          </div>
+          <div class="modal-foot">
+            <button id="btn-modal-cancel" type="button" class="btn">Close</button>
+          </div>
+        </div>
+      </div>
+    `;
+    bindModalClose();
+
+    root.querySelectorAll<HTMLButtonElement>("[data-profile-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.modal = { kind: "ai_profile", mode: btn.dataset.profileMode as "export" | "import", exportedText: "" };
+        renderModal();
+      });
+    });
+
+    document.getElementById("profile-export-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const passphrase = (document.getElementById("pe-passphrase") as HTMLInputElement).value;
+      const includeSecrets = (document.getElementById("pe-include-secrets") as HTMLInputElement).checked;
+      try {
+        const res = await studioApi.exportAiProfile(passphrase, includeSecrets);
+        state.modal = { kind: "ai_profile", mode: "export", exportedText: res.encryptedProfile };
+        renderModal();
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Profile export failed.", "danger");
+      }
+    });
+
+    document.getElementById("btn-copy-profile")?.addEventListener("click", async () => {
+      try {
+        await navigator.clipboard.writeText(m.exportedText);
+        addToast("Encrypted AI profile copied to clipboard.", "success");
+      } catch {
+        addToast("Select and copy the profile text manually.", "info");
+      }
+    });
+
+    document.getElementById("profile-import-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const encryptedProfile = (document.getElementById("pi-bundle") as HTMLTextAreaElement).value.trim();
+      const passphrase = (document.getElementById("pi-passphrase") as HTMLInputElement).value;
+      try {
+        const res = await studioApi.importAiProfile({ passphrase, encryptedProfile });
+        if (state.bootstrap) {
+          if (res.config) state.bootstrap.config = res.config;
+          if (res.secrets) state.bootstrap.secrets = res.secrets;
+        }
+        state.modal = { kind: "none" };
+        renderTopbar();
+        renderMainBody();
+        renderModal();
+        addToast("AI profile imported successfully.", "success");
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Profile import failed.", "danger");
+      }
+    });
+  }
+}
+
+function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
+  const obCliOptions: Array<{ id: AgentAdapterId; title: string; desc: string }> = [
+    { id: "opencode", title: "OpenCode", desc: "Pre-installed · 75+ providers or Ollama" },
+    { id: "claude-code", title: "Claude Code CLI", desc: "Anthropic subscription or API key" },
+    { id: "codex", title: "OpenAI Codex CLI", desc: "ChatGPT subscription or API key" },
+    { id: "gemini", title: "Google Gemini CLI", desc: "Google account or Gemini API key" },
+    { id: "acp", title: "ACP Agent", desc: "Structured Agent Client Protocol" },
+    { id: "direct-llm", title: "Direct LLM", desc: "Zero external CLI required" }
+  ];
+
+  const templates = [
+    {
+      id: "portal-auth",
+      title: "Member Portal & Projects",
+      idea: "Member workspace with authentication, roles, personal projects, tasks, and admin announcements."
+    },
+    {
+      id: "volunteer-club",
+      title: "Volunteer Club Schedule",
+      idea: "Club volunteer schedule with shift signups, organizer login, rate-limited registration, and CSV export."
+    },
+    {
+      id: "mail-helpdesk",
+      title: "Mail Helpdesk & Tickets",
+      idea: "Support inbox that turns incoming emails at /_hooks/mail into tracked tickets with threaded agent replies."
+    },
+    {
+      id: "blank",
+      title: "Custom App",
+      idea: ""
+    }
+  ];
+
+  root.innerHTML = `
+    <div class="modal-backdrop">
+      <div class="modal-dialog is-lg" role="dialog" aria-label="ALOHA Studio Setup Wizard">
+        <div class="modal-head">
+          <div style="display:flex;align-items:center;gap:10px;">
+            <div class="brand-mark" aria-hidden="true">A</div>
+            <div>
+              <h2 class="modal-title">Welcome to ALOHA Studio</h2>
+              <div class="card-desc">Launch your live web app in 3 quick steps</div>
+            </div>
+          </div>
+          <button id="ob-skip-btn" type="button" class="btn btn-ghost btn-sm">Skip</button>
+        </div>
+
+        <div class="modal-body">
+          <div class="ob-steps">
+            <span class="ob-step-pill ${step === 1 ? "is-active" : step > 1 ? "is-done" : ""}">1. Connect AI</span>
+            <span style="color:var(--ink-faint);">&rarr;</span>
+            <span class="ob-step-pill ${step === 2 ? "is-active" : step > 2 ? "is-done" : ""}">2. Describe App</span>
+            <span style="color:var(--ink-faint);">&rarr;</span>
+            <span class="ob-step-pill ${step === 3 ? "is-active" : ""}">3. Launch</span>
+          </div>
+
+          ${
+            step === 1
+              ? `
+            <div class="ob-option-grid">
+              ${obCliOptions
+                .map(
+                  (c) => `
+                <button type="button" class="ob-option ${state.obAdapter === c.id ? "is-active" : ""}" data-ob-adapter="${escapeHtml(c.id)}">
+                  <div style="font-weight:600;font-size:13px;">${escapeHtml(c.title)}</div>
+                  <div style="font-size:11.5px;color:var(--ink-muted);">${escapeHtml(c.desc)}</div>
+                </button>
+              `
+                )
+                .join("")}
+            </div>
+
+            <div class="form-grid-2">
+              <label class="field">
+                <span class="field-label">Provider</span>
+                <select id="ob-provider" class="select">
+                  ${(["anthropic", "openai", "gemini", "openrouter", "ollama", "custom"] as const)
+                    .map(
+                      (p) =>
+                        `<option value="${escapeHtml(p)}" ${state.obProvider === p ? "selected" : ""}>${escapeHtml(p)}</option>`
+                    )
+                    .join("")}
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">API Key (optional — saved in encrypted vault)</span>
+                <input id="ob-api-key" class="input mono" type="password" value="${escapeHtml(state.obApiKey)}" placeholder="Leave blank if already configured" />
+              </label>
+            </div>
+
+            <div style="padding:10px 12px;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;">
+              <span style="font-size:12px;color:var(--ink-muted);">Have an encrypted AI profile from another Cloudron site?</span>
+              <button id="ob-open-import" type="button" class="btn btn-sm">${icon("upload", 12)} Import Profile</button>
+            </div>
+          `
+              : step === 2
+                ? `
+            <label class="field">
+              <span class="field-label">Site Name</span>
+              <input id="ob-site-name" class="input" type="text" value="${escapeHtml(state.obSiteName)}" placeholder="Community Sports Club" />
+            </label>
+
+            <div class="field">
+              <span class="field-label">Starter Template</span>
+              <div class="ob-option-grid">
+                ${templates
+                  .map(
+                    (tpl) => `
+                  <button type="button" class="ob-option ${state.obStarterId === tpl.id ? "is-active" : ""}" data-ob-tpl="${escapeHtml(tpl.id)}">
+                    <div style="font-weight:600;font-size:12.5px;">${escapeHtml(tpl.title)}</div>
+                    <div style="font-size:11px;color:var(--ink-muted);">${escapeHtml(tpl.idea || "Start from your own description")}</div>
+                  </button>
+                `
+                  )
+                  .join("")}
+              </div>
+            </div>
+
+            <label class="field">
+              <span class="field-label">What should your app do?</span>
+              <textarea id="ob-idea-text" class="textarea" rows="3" placeholder="Describe pages, forms, tables, or email notifications…">${escapeHtml(state.obIdea)}</textarea>
+            </label>
+
+            <div class="field">
+              <span class="field-label">Who can open this site?</span>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;">
+                ${(["only_me", "cloudron_team", "public"] as const)
+                  .map(
+                    (mode) => `
+                  <button type="button" class="btn btn-sm ${state.obAccessMode === mode ? "btn-primary" : ""}" data-ob-access="${escapeHtml(mode)}">
+                    ${mode === "only_me" ? "Only Me" : mode === "cloudron_team" ? "Cloudron Team" : "Public"}
+                  </button>
+                `
+                  )
+                  .join("")}
+              </div>
+            </div>
+
+            <label class="check-row">
+              <input id="ob-mail-check" type="checkbox" ${state.obMailEnabled ? "checked" : ""} />
+              <span>Enable Cloudron email sending &amp; receiving (<code class="mono">/_hooks/mail</code>)</span>
+            </label>
+          `
+                : `
+            <div style="padding:14px;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);display:flex;flex-direction:column;gap:8px;">
+              <div style="font-weight:600;color:var(--success);display:flex;align-items:center;gap:6px;">
+                ${icon("check", 15)} Ready to launch ${escapeHtml(state.obSiteName)}
+              </div>
+              <div style="font-size:12.5px;color:var(--ink-secondary);">
+                <div><strong>AI Adapter:</strong> ${escapeHtml(state.obAdapter)} (${escapeHtml(state.obProvider)})</div>
+                <div><strong>Template:</strong> ${escapeHtml(state.obStarterId)}</div>
+                <div><strong>Access:</strong> ${escapeHtml(state.obAccessMode.replace("_", " "))} · Cloudron Mail ${state.obMailEnabled ? "enabled" : "off"}</div>
+              </div>
+              <div style="font-size:12px;color:var(--ink-muted);">
+                Every change will pass the pre-serve security gate, create a Time Machine snapshot, and run isolated on your live origin.
+              </div>
+            </div>
+          `
+          }
+        </div>
+
+        <div class="modal-foot" style="justify-content:space-between;">
+          <button id="ob-back-btn" type="button" class="btn" ${step === 1 ? "style=\"visibility:hidden;\"" : ""}>
+            ${icon("chevron-left", 14)} Back
+          </button>
+          ${
+            step < 3
+              ? `<button id="ob-next-btn" type="button" class="btn btn-primary">Next ${icon("chevron-right", 14)}</button>`
+              : `<button id="ob-launch-btn" type="button" class="btn btn-primary" ${state.obSubmitting ? "disabled" : ""}>
+                  ${icon("rocket", 14)}
+                  <span>${state.obSubmitting ? "Launching…" : "Create & Launch"}</span>
+                </button>`
+          }
+        </div>
+      </div>
+    </div>
+  `;
+
+  document.getElementById("ob-skip-btn")?.addEventListener("click", () => {
+    state.modal = { kind: "none" };
+    renderModal();
+  });
+
+  if (step === 1) {
+    root.querySelectorAll<HTMLButtonElement>("[data-ob-adapter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.obAdapter = btn.dataset.obAdapter as AgentAdapterId;
+        if (state.obAdapter === "claude-code") state.obProvider = "anthropic";
+        else if (state.obAdapter === "codex") state.obProvider = "openai";
+        else if (state.obAdapter === "gemini") state.obProvider = "gemini";
+        renderModal();
+      });
+    });
+    document.getElementById("ob-provider")?.addEventListener("change", (e) => {
+      state.obProvider = (e.target as HTMLSelectElement).value as AgentConfig["provider"];
+    });
+    document.getElementById("ob-api-key")?.addEventListener("input", (e) => {
+      state.obApiKey = (e.target as HTMLInputElement).value;
+    });
+    document.getElementById("ob-open-import")?.addEventListener("click", () => {
+      state.modal = { kind: "ai_profile", mode: "import", exportedText: "" };
+      renderModal();
+    });
+    document.getElementById("ob-next-btn")?.addEventListener("click", () => {
+      state.modal = { kind: "onboarding", step: 2 };
+      renderModal();
+    });
+  } else if (step === 2) {
+    document.getElementById("ob-site-name")?.addEventListener("input", (e) => {
+      state.obSiteName = (e.target as HTMLInputElement).value;
+    });
+    root.querySelectorAll<HTMLButtonElement>("[data-ob-tpl]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id = btn.dataset.obTpl ?? "blank";
+        state.obStarterId = id;
+        const found = templates.find((t) => t.id === id);
+        if (found && found.idea) state.obIdea = found.idea;
+        renderModal();
+      });
+    });
+    document.getElementById("ob-idea-text")?.addEventListener("input", (e) => {
+      state.obIdea = (e.target as HTMLTextAreaElement).value;
+    });
+    root.querySelectorAll<HTMLButtonElement>("[data-ob-access]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.obAccessMode = btn.dataset.obAccess as AccessMode;
+        renderModal();
+      });
+    });
+    document.getElementById("ob-mail-check")?.addEventListener("change", (e) => {
+      state.obMailEnabled = (e.target as HTMLInputElement).checked;
+    });
+    document.getElementById("ob-back-btn")?.addEventListener("click", () => {
+      state.modal = { kind: "onboarding", step: 1 };
+      renderModal();
+    });
+    document.getElementById("ob-next-btn")?.addEventListener("click", () => {
+      state.modal = { kind: "onboarding", step: 3 };
+      renderModal();
+    });
+  } else {
+    document.getElementById("ob-back-btn")?.addEventListener("click", () => {
+      state.modal = { kind: "onboarding", step: 2 };
+      renderModal();
+    });
+    document.getElementById("ob-launch-btn")?.addEventListener("click", async () => {
+      state.obSubmitting = true;
+      renderModal();
+      const secretMap: Record<AgentConfig["provider"], string> = {
+        anthropic: "ANTHROPIC_API_KEY",
+        openai: "OPENAI_API_KEY",
+        gemini: "GEMINI_API_KEY",
+        openrouter: "OPENROUTER_API_KEY",
+        ollama: "OLLAMA_API_KEY",
+        custom: "CUSTOM_API_KEY"
+      };
+      try {
+        const res = await studioApi.completeOnboarding({
+          siteName: state.obSiteName.trim() || "My ALOHA Site",
+          starterId: state.obStarterId,
+          idea: state.obIdea.trim(),
+          accessMode: state.obAccessMode,
+          mailEnabled: state.obMailEnabled,
+          agentConfig: {
+            adapter: state.obAdapter,
+            provider: state.obProvider
+          },
+          apiKey: state.obApiKey.trim() || undefined,
+          secretName: state.obApiKey.trim() ? secretMap[state.obProvider] : undefined
+        });
+        state.obSubmitting = false;
+        state.modal = { kind: "none" };
+        if (res.bootstrap) {
+          applyBootstrapPayload(res.bootstrap);
+        } else if (state.bootstrap && res.config) {
+          state.bootstrap.config = res.config;
+        } else if (state.bootstrap) {
+          state.bootstrap.config.onboarded = true;
+        }
+        renderRoot();
+        reloadPreviewIframe();
+        addToast("ALOHA Studio initialized — your app is ready!", "success");
+      } catch (err) {
+        state.obSubmitting = false;
+        renderModal();
+        addToast(err instanceof Error ? err.message : "Onboarding failed.", "danger");
+      }
+    });
+  }
+}
+
+function bindModalClose(): void {
+  const close = () => {
+    state.modal = { kind: "none" };
+    renderModal();
+  };
+  document.getElementById("modal-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) close();
+  });
+  document.getElementById("btn-modal-close")?.addEventListener("click", close);
+  document.getElementById("btn-modal-cancel")?.addEventListener("click", close);
+}
+
+// ==================== TOASTS & GLOBAL KEYBOARD ====================
+
+function renderToasts(): void {
+  const root = document.getElementById("toast-root");
+  if (!root) return;
+  root.innerHTML = state.toasts
+    .map(
+      (t) => `
+    <div class="toast is-${escapeHtml(t.kind)}" role="status">
+      <span>${escapeHtml(t.message)}</span>
+      <button type="button" class="btn btn-ghost btn-icon btn-sm" data-dismiss-toast="${escapeHtml(t.id)}" aria-label="Dismiss notification">
+        ${icon("x", 13)}
+      </button>
+    </div>
+  `
+    )
+    .join("");
+
+  root.querySelectorAll<HTMLButtonElement>("[data-dismiss-toast]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.dismissToast);
+      state.toasts = state.toasts.filter((t) => t.id !== id);
+      renderToasts();
+    });
+  });
+}
+
+document.addEventListener("click", (e) => {
+  if (state.healthPopoverOpen) {
+    const target = e.target as HTMLElement | null;
+    if (target && !target.closest(".health-wrap")) {
+      state.healthPopoverOpen = false;
+      renderTopbar();
+    }
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (state.healthPopoverOpen) {
+    state.healthPopoverOpen = false;
+    renderTopbar();
+  } else if (state.modal.kind !== "none" && state.modal.kind !== "onboarding") {
+    state.modal = { kind: "none" };
+    renderModal();
+  } else if (state.appearanceOpen) {
+    closeAppearanceDrawer();
+  } else if (state.expertOpen) {
+    state.expertOpen = false;
+    renderTopbar();
+    renderExpertDrawer();
+  }
+});
+
+void loadBootstrap();

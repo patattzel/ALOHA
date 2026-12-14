@@ -1,0 +1,512 @@
+import crypto from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { SiteConfig } from "../shared/types.js";
+import { AgentOrchestrator } from "./agents/agent-orchestrator.js";
+import { AppRouterServer } from "./app-router.js";
+import { BridgeServer } from "./bridges/bridge-server.js";
+import { MailService } from "./bridges/mail-service.js";
+import { DataInspector } from "./data-inspector.js";
+import { EventsDb } from "./db/events-db.js";
+import { SelfHealService } from "./loops/self-heal.js";
+import { LocalDirectRuntimeBackend, SocketLauncherBackend, type RuntimeBackend } from "./runtime/launcher.js";
+import { OpenRestyManager } from "./runtime/openresty-manager.js";
+import { LlmProxyServer, type LlmProxyUpstreamUrls } from "./security/llm-proxy.js";
+import { StudioAuth } from "./security/studio-auth.js";
+import { SecretVault } from "./security/vault.js";
+import { StudioServer } from "./studio-server.js";
+import { TimeMachine } from "./versioning/time-machine.js";
+
+const REPO_ROOT = resolve(fileURLToPath(new URL("../..", import.meta.url)));
+
+export interface AlohaPlatformOptions {
+  dataDir?: string;
+  runDir?: string;
+  studioPort?: number;
+  livePort?: number;
+  host?: string;
+  devAuth?: boolean;
+  safeMode?: boolean;
+  llmUpstreamUrls?: LlmProxyUpstreamUrls;
+  env?: NodeJS.ProcessEnv;
+}
+
+export interface AlohaPlatformHandle {
+  studioUrl: string;
+  liveUrl: string;
+  studioPort: number;
+  livePort: number;
+  bridgeSocketPath: string;
+  bridgeToken: string;
+  eventsDb: EventsDb;
+  vault: SecretVault;
+  llmProxy: LlmProxyServer;
+  mailService: MailService;
+  bridgeServer: BridgeServer;
+  timeMachine: TimeMachine;
+  dataInspector: DataInspector;
+  orchestrator: AgentOrchestrator;
+  selfHeal: SelfHealService;
+  openresty: OpenRestyManager;
+  appRouter: AppRouterServer;
+  studioServer: StudioServer;
+  stop: () => Promise<void>;
+}
+
+function loadOrCreateSecretFile(filePath: string, mode = 0o600): string {
+  mkdirSync(resolve(filePath, ".."), { recursive: true, mode: 0o700 });
+  if (existsSync(filePath)) {
+    const val = readFileSync(filePath, "utf8").trim();
+    if (val.length >= 16) return val;
+  }
+  const generated = crypto.randomBytes(32).toString("hex");
+  writeFileSync(filePath, generated + "\n", { encoding: "utf8", mode });
+  return generated;
+}
+
+function loadOrCreateBootstrapPassword(filePath: string): string {
+  mkdirSync(resolve(filePath, ".."), { recursive: true, mode: 0o700 });
+  if (existsSync(filePath)) {
+    const val = readFileSync(filePath, "utf8").trim();
+    if (val.length >= 16) return val;
+  }
+  const generated = crypto.randomBytes(18).toString("base64url");
+  writeFileSync(filePath, generated + "\n", { encoding: "utf8", mode: 0o600 });
+  return generated;
+}
+
+function buildDefaultConfig(env: NodeJS.ProcessEnv, studioOrigin: string, liveOrigin: string, safeModeDefault: boolean): SiteConfig {
+  const fromAddr = env.CLOUDRON_MAIL_FROM || "noreply@aloha.local";
+  const toAddr = env.CLOUDRON_MAIL_TO || env.CLOUDRON_MAIL_FROM || "inbox@aloha.local";
+  const allowedHosts = (env.ALOHA_ALLOWED_INTERNAL_HOSTS || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  return {
+    siteName: env.CLOUDRON_APP_TITLE || "My ALOHA Site",
+    onboarded: false,
+    starterId: "portal-auth",
+    accessMode: "public",
+    publishMode: "safe",
+    safeMode: safeModeDefault,
+    dailyBudgetUsd: Number.parseFloat(env.ALOHA_DAILY_BUDGET_USD || "2.00") || 2.0,
+    publishedCommitSha: null,
+    lastGoodCommitSha: null,
+    liveOriginUrl: liveOrigin,
+    studioOriginUrl: studioOrigin,
+    mailEnabled: Boolean(env.CLOUDRON_MAIL_SMTP_SERVER || env.CLOUDRON_MAIL_IMAP_SERVER),
+    mailFrom: fromAddr,
+    mailTo: toAddr,
+    postgresConfigured: Boolean(env.CLOUDRON_POSTGRESQL_URL),
+    allowedInternalHosts: allowedHosts,
+    agentConfig: {
+      adapter: "direct-llm",
+      provider: "openai",
+      builderModel: "gpt-4.1",
+      guardModel: "gpt-4.1-mini",
+      autoReviewEnabled: true,
+      autoHealEnabled: true
+    }
+  };
+}
+
+function probeUnixHealth(socketPath: string): Promise<boolean> {
+  if (!existsSync(socketPath)) return Promise.resolve(false);
+  return new Promise((resolvePromise) => {
+    const req = http.request(
+      { socketPath, path: "/__aloha_internal_health", method: "GET", timeout: 1500 },
+      (res) => {
+        res.resume();
+        resolvePromise(res.statusCode === 200);
+      }
+    );
+    req.on("error", () => resolvePromise(false));
+    req.on("timeout", () => {
+      req.destroy();
+      resolvePromise(false);
+    });
+    req.end();
+  });
+}
+
+export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): Promise<AlohaPlatformHandle> {
+  const env = options.env ?? process.env;
+  const host = options.host ?? env.HOST ?? "0.0.0.0";
+  const requestedStudioPort = options.studioPort ?? Number.parseInt(env.PORT || "3000", 10);
+  const requestedLivePort = options.livePort ?? Number.parseInt(env.LIVE_PORT || "3001", 10);
+
+  const dataDir = resolve(options.dataDir ?? env.ALOHA_DATA_DIR ?? "/app/data");
+  const runDir = resolve(options.runDir ?? env.ALOHA_RUN_DIR ?? "/run/aloha");
+  const studioDir = join(dataDir, "studio");
+  const toolsDir = join(dataDir, "tools");
+  const appBaseDir = join(dataDir, "app");
+  const appRepoDir = join(appBaseDir, "repo");
+  const publishedDir = join(appBaseDir, "published");
+  const appDbPath = join(appBaseDir, "data", "app.db");
+  const uploadsDir = join(appBaseDir, "uploads");
+  const snapshotsDir = join(studioDir, "snapshots");
+
+  mkdirSync(studioDir, { recursive: true, mode: 0o700 });
+  mkdirSync(toolsDir, { recursive: true, mode: 0o755 });
+  mkdirSync(appRepoDir, { recursive: true, mode: 0o2770 });
+  mkdirSync(publishedDir, { recursive: true, mode: 0o750 });
+  mkdirSync(join(appBaseDir, "data"), { recursive: true, mode: 0o2770 });
+  mkdirSync(uploadsDir, { recursive: true, mode: 0o2770 });
+  mkdirSync(snapshotsDir, { recursive: true, mode: 0o700 });
+  mkdirSync(join(runDir, "bridge"), { recursive: true, mode: 0o750 });
+  mkdirSync(join(runDir, "sockets"), { recursive: true, mode: 0o770 });
+
+  const sessionSecret = loadOrCreateSecretFile(join(studioDir, ".session.secret"));
+  const appSessionSecret = loadOrCreateSecretFile(join(studioDir, ".app-session.secret"));
+  const bridgeToken = loadOrCreateSecretFile(join(studioDir, ".bridge.token"));
+  const cronToken = loadOrCreateSecretFile(join(studioDir, ".cron.token"));
+
+  const eventsDb = new EventsDb(join(studioDir, "events.db"));
+  const vault = new SecretVault({
+    vaultPath: join(studioDir, "vault.enc"),
+    masterKeyPath: join(studioDir, ".master.key"),
+    env
+  });
+
+  const baseStudioOrigin = env.CLOUDRON_APP_ORIGIN || `http://127.0.0.1:${requestedStudioPort || 3000}`;
+  const baseLiveOrigin = env.LIVE_DOMAIN
+    ? `https://${env.LIVE_DOMAIN}`
+    : `http://127.0.0.1:${requestedLivePort || 3001}`;
+
+  let siteConfig = eventsDb.getSiteConfig();
+  if (!siteConfig) {
+    siteConfig = buildDefaultConfig(env, baseStudioOrigin, baseLiveOrigin, options.safeMode ?? true);
+    eventsDb.saveSiteConfig(siteConfig);
+  } else {
+    if (options.safeMode !== undefined) {
+      siteConfig.safeMode = options.safeMode;
+    }
+    if (env.CLOUDRON_APP_ORIGIN) siteConfig.studioOriginUrl = env.CLOUDRON_APP_ORIGIN;
+    if (env.LIVE_DOMAIN) siteConfig.liveOriginUrl = `https://${env.LIVE_DOMAIN}`;
+    eventsDb.saveSiteConfig(siteConfig);
+  }
+
+  const getSiteConfig = (): SiteConfig => eventsDb.getSiteConfig() ?? siteConfig!;
+  const saveSiteConfig = (cfg: SiteConfig): void => {
+    siteConfig = cfg;
+    eventsDb.saveSiteConfig(cfg);
+  };
+
+  let studioOriginResolved = siteConfig.studioOriginUrl;
+  let liveOriginResolved = siteConfig.liveOriginUrl;
+
+  const explicitDevAuth = options.devAuth ?? (env.ALOHA_DEV_AUTH === "1" || env.ALOHA_DEV_AUTH === "true");
+  let effectiveDevAuth = explicitDevAuth;
+  let resolvedDevPassword = env.ALOHA_DEV_PASSWORD;
+  if (!explicitDevAuth && !env.CLOUDRON_OIDC_ISSUER) {
+    effectiveDevAuth = true;
+    const bootstrapPath = join(studioDir, "admin-bootstrap-password.txt");
+    resolvedDevPassword = env.ALOHA_DEV_PASSWORD || loadOrCreateBootstrapPassword(bootstrapPath);
+    if (!env.ALOHA_DEV_PASSWORD) {
+      console.log(`[aloha-studio] Cloudron OIDC is disabled; admin bootstrap password stored in ${bootstrapPath}`);
+    }
+  }
+
+  const studioAuth = new StudioAuth({
+    env,
+    sessionSecret,
+    studioOrigin: studioOriginResolved,
+    devAuth: effectiveDevAuth,
+    devPassword: resolvedDevPassword
+  });
+
+  const llmProxy = new LlmProxyServer({
+    vault,
+    upstreamBaseUrl: options.llmUpstreamUrls,
+    getDynamicUpstreams: () => {
+      const ac = getSiteConfig().agentConfig;
+      return {
+        ...(ac.ollamaBaseUrl ? { ollama: ac.ollamaBaseUrl } : {}),
+        ...(ac.customBaseUrl ? { custom: ac.customBaseUrl } : {})
+      };
+    },
+    getAllowedInternalHosts: () => getSiteConfig().allowedInternalHosts,
+    getDailySpendUsd: () => eventsDb.getBudgetSummary(getSiteConfig().dailyBudgetUsd).todayUsd,
+    onUsageRecorded: (ev) => {
+      eventsDb.recordUsage(ev.runId, ev.provider, ev.model, ev.costUsd);
+    }
+  });
+
+  const bridgeSocketPath = join(runDir, "bridge", "bridge.sock");
+  const previewSocketPath = join(runDir, "sockets", "preview.sock");
+  const liveSocketPath = join(runDir, "sockets", "live.sock");
+  const launcherSocketPath = env.ALOHA_LAUNCHER_SOCKET || join(runDir, "launcher.sock");
+
+  const mailService = new MailService({
+    env,
+    webhookSecret: bridgeToken,
+    logger: (record) => {
+      eventsDb.addMailLog(record);
+    }
+  });
+
+  const bridgeServer = new BridgeServer({
+    socketPath: bridgeSocketPath,
+    bridgeToken,
+    socketMode: 0o660,
+    mailService,
+    getAllowedInternalHosts: () => getSiteConfig().allowedInternalHosts,
+    onCronRegister: (job) => {
+      eventsDb.upsertCronJob(job.name, job.schedule, job.path);
+    }
+  });
+
+  const timeMachine = new TimeMachine({
+    appRepoDir,
+    publishedDir,
+    appDbPath,
+    snapshotsDir,
+    gitDir: join(studioDir, "app-repo.git"),
+    templatesDir: join(REPO_ROOT, "templates"),
+    vendorDir: join(REPO_ROOT, "vendor", "static"),
+    luaSdkDir: join(REPO_ROOT, "lua")
+  });
+
+  const runtimeBackend: RuntimeBackend = existsSync(launcherSocketPath)
+    ? new SocketLauncherBackend(launcherSocketPath)
+    : new LocalDirectRuntimeBackend();
+  const openresty = new OpenRestyManager(runtimeBackend);
+
+  const syncOpenResty = async () => {
+    const cfg = getSiteConfig();
+    await openresty.startOrReload({
+      id: "openresty-preview",
+      socketPath: previewSocketPath,
+      runtimeDir: join(runDir, "nginx-preview"),
+      appRoot: appRepoDir,
+      luaSdkDir: join(REPO_ROOT, "lua"),
+      dbPath: appDbPath,
+      uploadsDir,
+      bridgeSocketPath,
+      bridgeToken,
+      cronToken,
+      sessionSecret: appSessionSecret,
+      siteName: cfg.siteName,
+      safeMode: cfg.safeMode,
+      codeCache: "off",
+      postgresUrl: env.CLOUDRON_POSTGRESQL_URL,
+      liveOriginUrl: liveOriginResolved
+    });
+    await openresty.startOrReload({
+      id: "openresty-live",
+      socketPath: liveSocketPath,
+      runtimeDir: join(runDir, "nginx-live"),
+      appRoot: publishedDir,
+      luaSdkDir: join(REPO_ROOT, "lua"),
+      dbPath: appDbPath,
+      uploadsDir,
+      bridgeSocketPath,
+      bridgeToken,
+      cronToken,
+      sessionSecret: appSessionSecret,
+      siteName: cfg.siteName,
+      safeMode: cfg.safeMode,
+      codeCache: cfg.publishMode === "turbo" ? "off" : "on",
+      postgresUrl: env.CLOUDRON_POSTGRESQL_URL,
+      liveOriginUrl: liveOriginResolved
+    });
+  };
+
+  let appRouter: AppRouterServer | null = null;
+  let studioServer: StudioServer | null = null;
+  let studioServerRef: StudioServer | null = null;
+  let startedMailPolling = false;
+
+  const stopPartial = async () => {
+    if (startedMailPolling) mailService.stopImapPolling();
+    if (studioServer) await studioServer.stop().catch(() => undefined);
+    if (appRouter) await appRouter.stop().catch(() => undefined);
+    await openresty.stopAll().catch(() => undefined);
+    await bridgeServer.stop().catch(() => undefined);
+    await llmProxy.stop().catch(() => undefined);
+    eventsDb.close();
+  };
+
+  try {
+    await llmProxy.start();
+    await bridgeServer.start();
+
+    if (!timeMachine.isInitialized()) {
+      const initialCp = await timeMachine.initializeFromStarter({
+        starterId: getSiteConfig().starterId,
+        siteName: getSiteConfig().siteName,
+        safeMode: getSiteConfig().safeMode,
+        publishMode: getSiteConfig().publishMode
+      });
+      const cfg = getSiteConfig();
+      cfg.publishedCommitSha = initialCp.sha;
+      cfg.lastGoodCommitSha = initialCp.sha;
+      saveSiteConfig(cfg);
+    } else if (!existsSync(join(publishedDir, "app.lua"))) {
+      await timeMachine.syncPublishedFromRepo(getSiteConfig().safeMode);
+    }
+
+    const dataInspector = new DataInspector(appDbPath);
+
+    const orchestrator = new AgentOrchestrator({
+      eventsDb,
+      vault,
+      llmProxy,
+      timeMachine,
+      dataInspector,
+      runtimeBackend,
+      toolsDir,
+      getSiteConfig,
+      saveSiteConfig,
+      onReloadPreview: async () => {
+        await openresty.reloadCodeOrConfig("openresty-preview");
+        if (getSiteConfig().publishMode === "turbo") {
+          await openresty.reloadCodeOrConfig("openresty-live");
+        }
+      },
+      broadcast: (ev) => {
+        studioServerRef?.broadcast(ev);
+      }
+    });
+
+    const selfHeal = new SelfHealService({
+      eventsDb,
+      timeMachine,
+      orchestrator,
+      getSiteConfig,
+      saveSiteConfig,
+      onReloadApps: syncOpenResty,
+      broadcast: (ev) => {
+        studioServerRef?.broadcast(ev);
+      }
+    });
+
+    orchestrator.setPostCommitHook((cp) => {
+      void selfHeal.runPostCommitAutoReview(cp).catch(() => undefined);
+    });
+
+    openresty.on(
+      "app_error",
+      (err: { source: "nginx" | "lua"; route: string; statusCode: number; errorClass: string; message: string }) => {
+      void selfHeal.reportError({
+        source: err.source,
+        route: err.route,
+        statusCode: err.statusCode,
+        errorClass: err.errorClass,
+        message: err.message
+      });
+    });
+
+    appRouter = new AppRouterServer({
+      host,
+      port: requestedLivePort,
+      previewSocketPath,
+      liveSocketPath,
+      studioAuth,
+      vault,
+      selfHeal,
+      getSiteConfig
+    });
+    const liveStarted = await appRouter.start();
+
+    if (!env.LIVE_DOMAIN) {
+      liveOriginResolved = `http://127.0.0.1:${liveStarted.port}`;
+    }
+
+    await syncOpenResty();
+
+    const allowedStudioUsers = (env.ALOHA_STUDIO_ALLOWED_USERS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    const allowedStudioGroups = (env.ALOHA_STUDIO_ALLOWED_GROUPS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    studioServer = new StudioServer({
+      host,
+      port: requestedStudioPort,
+      webDistDir: join(REPO_ROOT, "dist", "web"),
+      toolsDir,
+      previewSocketPath,
+      eventsDb,
+      vault,
+      studioAuth,
+      timeMachine,
+      dataInspector,
+      orchestrator,
+      selfHeal,
+      mailService,
+      bridgeServer,
+      llmProxy,
+      openresty,
+      runtimeBackend,
+      getSiteConfig,
+      saveSiteConfig,
+      onSyncRuntimeConfig: syncOpenResty,
+      getLiveOriginUrl: () => liveOriginResolved,
+      getStudioOriginUrl: () => studioOriginResolved,
+      allowedStudioUsers,
+      allowedStudioGroups,
+      getOpenRestySocketsHealth: async () => ({
+        preview: await probeUnixHealth(previewSocketPath),
+        live: await probeUnixHealth(liveSocketPath)
+      })
+    });
+    studioServerRef = studioServer;
+    const studioStarted = await studioServer.start();
+
+    if (!env.CLOUDRON_APP_ORIGIN) {
+      studioOriginResolved = `http://127.0.0.1:${studioStarted.port}`;
+    }
+    const latestCfg = getSiteConfig();
+    latestCfg.studioOriginUrl = studioOriginResolved;
+    latestCfg.liveOriginUrl = liveOriginResolved;
+    saveSiteConfig(latestCfg);
+
+    mailService.startImapPolling(previewSocketPath, 30_000);
+    startedMailPolling = true;
+
+    return {
+      studioUrl: studioOriginResolved,
+      liveUrl: liveOriginResolved,
+      studioPort: studioStarted.port,
+      livePort: liveStarted.port,
+      bridgeSocketPath,
+      bridgeToken,
+      eventsDb,
+      vault,
+      llmProxy,
+      mailService,
+      bridgeServer,
+      timeMachine,
+      dataInspector,
+      orchestrator,
+      selfHeal,
+      openresty,
+      appRouter,
+      studioServer,
+      stop: stopPartial
+    };
+  } catch (err) {
+    await stopPartial();
+    throw err;
+  }
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  const handle = await createAlohaPlatform();
+  console.log(`[aloha-studio] Studio running on ${handle.studioUrl}`);
+  console.log(`[aloha-studio] Live app router running on ${handle.liveUrl}`);
+
+  const shutdown = async () => {
+    await handle.stop();
+    process.exit(0);
+  };
+  process.on("SIGTERM", () => void shutdown());
+  process.on("SIGINT", () => void shutdown());
+}

@@ -1,0 +1,89 @@
+<div class="aloha-between" data-aloha="Dashboard Header">
+  <div>
+    <h1>Welcome back, <%= current_user.display_name ~= "" and current_user.display_name or current_user.email %></h1>
+    <p class="aloha-muted">Here is an overview of your active projects and recent team updates.</p>
+  </div>
+  <div class="aloha-row">
+    <a href="/projects" class="aloha-btn aloha-btn-primary">New Project</a>
+    <% if current_user.role == "admin" then %>
+      <a href="/admin" class="aloha-btn aloha-btn-ghost">Admin Console</a>
+    <% end %>
+  </div>
+</div>
+
+<section class="aloha-stat-grid" data-aloha="User Statistics">
+  <div class="aloha-stat" data-aloha="Projects Stat">
+    <span class="aloha-stat-label">Your Projects</span>
+    <span class="aloha-stat-value"><%= stats and stats.projects or 0 %></span>
+    <span class="aloha-stat-meta">Owned workspaces</span>
+  </div>
+  <div class="aloha-stat" data-aloha="Open Tasks Stat">
+    <span class="aloha-stat-label">Open Tasks</span>
+    <span class="aloha-stat-value"><%= stats and stats.open_tasks or 0 %></span>
+    <span class="aloha-stat-meta">Remaining action items</span>
+  </div>
+  <div class="aloha-stat" data-aloha="Completed Tasks Stat">
+    <span class="aloha-stat-label">Completed</span>
+    <span class="aloha-stat-value"><%= stats and stats.done_tasks or 0 %></span>
+    <span class="aloha-stat-meta">Tasks checked off</span>
+  </div>
+  <div class="aloha-stat" data-aloha="Announcements Stat">
+    <span class="aloha-stat-label">Updates</span>
+    <span class="aloha-stat-value"><%= stats and stats.announcements or 0 %></span>
+    <span class="aloha-stat-meta">Announcements &amp; mail notes</span>
+  </div>
+</section>
+
+<div class="aloha-grid aloha-grid-2">
+  <section class="aloha-card" data-aloha="Quick Project Switcher">
+    <div class="aloha-card-header">
+      <h2 class="aloha-card-title">Quick Project Switcher</h2>
+      <a href="/projects" class="aloha-btn aloha-btn-ghost aloha-btn-sm">All Projects</a>
+    </div>
+    <% if recent_projects and #recent_projects > 0 then %>
+      <div class="aloha-stack aloha-stack-sm">
+        <% for _, proj in ipairs(recent_projects) do %>
+          <a href="/projects/<%= proj.id %>" class="aloha-list-row" data-aloha="Quick Project Link">
+            <span>
+              <strong><%= proj.name %></strong>
+              <% if proj.description and proj.description ~= "" then %>
+                <span class="aloha-help"> · <%= proj.description %></span>
+              <% end %>
+            </span>
+            <span class="aloha-badge aloha-badge-accent"><%= proj.open_tasks or 0 %> open</span>
+          </a>
+        <% end %>
+      </div>
+    <% else %>
+      <div class="aloha-empty" data-aloha="No Projects Yet">
+        <h3>No projects yet</h3>
+        <p class="aloha-muted">Create your first project to start adding tasks.</p>
+        <a href="/projects" class="aloha-btn aloha-btn-primary aloha-btn-sm">Create First Project</a>
+      </div>
+    <% end %>
+  </section>
+
+  <section class="aloha-card" data-aloha="Recent Announcements Feed">
+    <div class="aloha-card-header">
+      <h2 class="aloha-card-title">Recent Announcements</h2>
+      <span class="aloha-badge aloha-badge-neutral">Workspace &amp; Mail</span>
+    </div>
+    <% if announcements and #announcements > 0 then %>
+      <div class="aloha-stack aloha-stack-sm">
+        <% for _, ann in ipairs(announcements) do %>
+          <div class="aloha-message-box" data-aloha="Dashboard Announcement">
+            <div class="aloha-between">
+              <strong><%= ann.title %></strong>
+              <span class="aloha-badge <%= ann.source == 'mail' and 'aloha-badge-accent' or 'aloha-badge-neutral' %>">
+                <%= ann.source == "mail" and "Email" or "Admin" %>
+              </span>
+            </div>
+            <p class="aloha-muted"><%= ann.body %></p>
+          </div>
+        <% end %>
+      </div>
+    <% else %>
+      <p class="aloha-muted">No announcements posted yet.</p>
+    <% end %>
+  </section>
+</div>

@@ -1,0 +1,8 @@
+node_modules/
+dist/
+.git/
+.tmp/
+data/
+docs/ux-prototype.html
+test/
+*.tsbuildinfo

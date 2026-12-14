@@ -1,0 +1,89 @@
+name: ALOHA Studio CI
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  unit-and-build:
+    name: Typecheck, test, build & Cloudron verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install OpenResty & LuaRocks for full Lapis tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl gnupg ca-certificates lsb-release build-essential git sqlite3 libsqlite3-dev zstd luajit libluajit-5.1-dev lua5.1 liblua5.1-0-dev luarocks libssl-dev
+          curl -fsSL https://openresty.org/package/pubkey.gpg | sudo gpg --batch --yes --dearmor -o /usr/share/keyrings/openresty.gpg
+          echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/openresty.gpg] http://openresty.org/package/ubuntu $(lsb_release -sc) main" | sudo tee /etc/apt/sources.list.d/openresty.list >/dev/null
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends openresty
+          sudo luarocks --lua-version=5.1 install lapis
+          sudo luarocks --lua-version=5.1 install lsqlite3
+          sudo luarocks --lua-version=5.1 install etlua
+          sudo luarocks --lua-version=5.1 install pgmoon
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+      - run: npm run cloudron:verify
+
+  container-smoke:
+    name: Build & smoke-test Cloudron --read-only container
+    needs: unit-and-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          push: false
+          tags: aloha-studio:ci
+          cache-from: type=gha,scope=aloha-studio-v1
+          cache-to: type=gha,scope=aloha-studio-v1,mode=max
+
+      - name: Run read-only Cloudron container smoke test
+        shell: bash
+        run: |
+          set -euo pipefail
+          DATA_DIR=$(mktemp -d)
+          docker run -d \
+            --read-only \
+            --tmpfs /run:rw,exec,size=256m \
+            --tmpfs /tmp:rw,nosuid,size=256m \
+            -v "${DATA_DIR}:/app/data" \
+            --name aloha-ci \
+            -e ALOHA_DEV_AUTH=1 \
+            -e CLOUDRON=1 \
+            -p 127.0.0.1:4300:3000 \
+            -p 127.0.0.1:4301:3001 \
+            aloha-studio:ci
+          trap 'docker logs aloha-ci; docker rm -f aloha-ci; sudo rm -rf "${DATA_DIR}"' EXIT
+
+          health=$(curl --fail --retry 25 --retry-all-errors --retry-delay 1 http://127.0.0.1:4300/health)
+          echo "Health: ${health}"
+          echo "${health}" | grep -q '"ok":true'
+
+          live_html=$(curl --fail http://127.0.0.1:4301/)
+          echo "${live_html}" | grep -qi "html"
+
+          docker exec aloha-ci bash -c '
+            set -euo pipefail
+            pgrep -u aloha-app nginx >/dev/null
+            if setpriv --reuid=2000 --regid=2000 --clear-groups --no-new-privs cat /app/data/studio/events.db >/dev/null 2>&1; then
+              echo "ERROR: aloha-app was able to read /app/data/studio/events.db" >&2
+              exit 1
+            fi
+            echo "Verified OpenResty UID 2000 isolation!"
+          '

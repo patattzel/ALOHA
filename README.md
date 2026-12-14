@@ -1,42 +1,57 @@
 # ALOHA Studio for Cloudron
 
-> **Status:** Concept, Architecture & UX Study — ready for Phase 1 implementation.
+> **Status:** Complete Phase 1–3 MVP implementation — Cloudron 10+ Community App with Dual-Origin Isolation, 2-User Privilege Separation, Turnkey Complex Auth (`aloha.auth`), Code + DB Time Machine, Zero-Cost Appearance Studio, and Hardened Self-Healing.
 
-**ALOHA Studio** brings **André Staltz’s ALOHA Stack** (**A**gents, **L**apis/Lua, **O**penResty, **H**TMX, **A**lpine.js) to **Cloudron 10+** as a **Community App** designed for **non-programmers** — with **bring-your-own LLM CLI**, **defense-in-depth security**, **Code + Database Time Machine versioning**, and **100% native Cloudron backups, mail, databases, and SSO**.
+**ALOHA Studio** brings **André Staltz’s ALOHA Stack** (**A**gents, **L**apis/Lua, **O**penResty, **H**TMX, **A**lpine.js) to **Cloudron 10+** as a **Community App** designed for **non-programmers** — while giving developers full **Expert Mode**, **bring-your-own LLM CLI**, **defense-in-depth security**, **Code + Database Time Machine versioning**, and **100% native Cloudron backups, mail, databases, and SSO**.
 
 ---
 
-## Core Idea: 1 ALOHA Site = 1 Cloudron Installation
+## Core Architecture: 1 ALOHA Site = 1 Cloudron Installation
 
-Instead of building a complex multi-tenant site farm inside a single container, **each Cloudron installation hosts one ALOHA web app plus its built-in Studio** — just like WordPress, Ghost, or LAMP on Cloudron:
-
-- **100% Granular Cloudron Backup, Restore & Cloning:** Restoring or cloning a site to staging affects *only* that single site (code, Git history, database, uploads, and mail config) with zero collateral impact on other sites.
-- **Full Native Cloudron Addons per Site:** Dedicated `sendmail` & `recvmail` email address (send *and* receive mail directly in your app!), optional **PostgreSQL 18** (with `pgvector`/`postgis`) alongside zero-config **SQLite WAL**, **OIDC SSO**, and **Scheduler**.
-- **True Container Isolation + Minimal Complexity:** Docker/Cloudron isolates sites from each other automatically. Inside each container, just **2 fixed Linux users** (`cloudron` for Studio/Vault/Proxies and `aloha-app` for OpenResty + temporary agent CLI runs) keep secrets and credentials strictly unreachable from AI-generated code.
-- **Zero-Build Instant Live (`lua_code_cache off`):** Every saved `.lua`, `.etlua`, or `static/` file is live on the next HTTP request with no build steps, no bundlers, and no container restarts.
-- **Bring Your Own LLM CLI:** First-class **ACP (Agent Client Protocol)** support plus built-in adapters for **OpenCode** (pre-installed, 75+ providers including local Cloudron Ollama/LiteLLM), **Claude Code**, **OpenAI Codex CLI**, **Google Gemini CLI**, and custom CLI templates.
-- **Non-Programmer UX First:** Plain-language Split-Screen Studio, **Click-to-Edit** visual element picker, **Airtable-style Data & Mail Inspector**, **2-Way Time Machine** (restore design/code only *or* code + database snapshot), budget guardrails, and an optional **Expert Mode** toggle for code, `AGENTS.md`, Git log, and live CLI streams.
+- **100% Granular Cloudron Backup, Restore & Cloning:** Restoring or cloning a site to staging affects *only* that single site (code, Git history, SQLite/PostgreSQL database, uploads, and mail config).
+- **Full Native Cloudron Addons per Site:** Dedicated `sendmail` & `recvmail` email (`POST /_hooks/mail`), zero-config **SQLite WAL** or optional **PostgreSQL 18**, **Cloudron OIDC SSO**, and scheduled cron jobs.
+- **2-User `--read-only` Container Isolation:** `cloudron` (UID 1000) operates the Studio Control Plane, AES-256-GCM Secret Vault, Credential-Injecting LLM Proxy, and SSRF Proxy under `/app/data/studio/` (`0700`); `aloha-app` (UID 2000, `setpriv --no-new-privs`) runs OpenResty + Lapis 1.20 (`lua_code_cache off`) and short-lived agent CLIs with zero access to Studio secrets.
+- **Dual-Origin `httpPorts` Isolation:** Studio runs on the primary domain (`httpPort: 3000` with Cloudron OIDC); the live app & preview run on an isolated `LIVE_DOMAIN` (`httpPorts`, port `3001`), preventing untrusted app scripts from ever reaching Studio cookies or APIs.
+- **Turnkey Complex Multi-Page Sites & Auth (`lua/aloha/*`):** Built-in `aloha.auth` (registration, `scrypt` password hashing via bridge, HTTP-only revocable sessions, CSRF protection, password resets, magic links, `admin`/`member` RBAC), `aloha.mail`, `aloha.http`, `aloha.cron`, `aloha.storage`, and `aloha.db`.
+- **Zero-Build ALOHA UI Kit & €0 Appearance Studio:** Vendored HTMX 2 + Alpine.js 3 + token-driven `theme.css` / `base.css` / `components.css` with 5 built-in presets (*Clean*, *Warm Paper*, *Verein*, *Dark Studio*, *Compact*), live Click-to-Edit picker, and zero LLM cost for visual tweaks.
+- **Bring Your Own LLM CLI:** First-class **ACP (Agent Client Protocol)** + headless CLI adapters (**OpenCode** pre-installed, 1-click installer for **Claude Code**, **OpenAI Codex CLI**, **Google Gemini CLI**, **Custom CLI**), plus built-in **Direct Provider / Cloudron Ollama** structured agent.
+- **2-Way Time Machine & Self-Healing Circuit Breaker:** Audit-Git with model/cost trailers paired with atomic `VACUUM INTO` + `zstd` DB snapshots, *Code Only* vs *Full (Code + Data)* restore, and automatic rollback after 3 failed self-heal attempts in 15 minutes.
 
 ---
 
 ## Documentation
 
-- **[Architecture & Security Specification](docs/architecture.md)** — 1-site-per-install architecture, dual-origin `httpPorts` isolation, 2-user privilege separation, Credential-Injecting LLM Proxy, SSRF protection, `aloha.*` Cloudron bridges (`sendmail`/`recvmail`, DB, auth, cron), self-healing circuit breaker, and Cloudron 10+ packaging (`CloudronManifest.json` & `CloudronVersions.json`).
-- **[UX Study](docs/ux-study.md)** — Personas, jargon-free vocabulary mapping, 4-tab information architecture, 5 end-to-end user journeys, self-healing trust patterns, mobile layout, and anti-patterns.
-- **[Interactive UX Prototype](docs/ux-prototype.html)** — Self-contained clickable HTML prototype (open directly in any browser to test onboarding, Click-to-Edit, self-healing simulation, Time Machine 2-way restore, Data & Mail inspector, and Expert Mode).
-- **[Roadmap](ROADMAP.md)** — Phased implementation plan from Phase 1 Cloudron MVP to full ecosystem release.
-- **[Credits & Inspiration](CREDITS.md)** — Full attribution to André Staltz, upstream open-source projects, and Cloudron architecture references.
+- **[Architecture & Security Specification](docs/architecture.md)** — Dual-origin `httpPorts` isolation, 2-user privilege separation, proxies, `aloha.*` bridges, and Cloudron 10+ packaging.
+- **[Design System & UI Kit](docs/design-system.md)** — Zero-build CSS token contract (`theme.css`), component catalog with `data-aloha` picker labels, 5 presets, and WCAG/CDN lints.
+- **[UX Study](docs/ux-study.md)** — Personas, jargon-free vocabulary mapping, 4-tab IA, user journeys, and self-healing trust patterns.
+- **[Interactive UX Prototype](docs/ux-prototype.html)** — Static interactive UI walkthrough.
+- **[Roadmap](ROADMAP.md)** — Completed & upcoming milestones.
+- **[Credits & Inspiration](CREDITS.md)** — Full attribution to André Staltz, OpenResty, Lapis, HTMX, Alpine.js, Cloudron, Kernbox, KernDesk, and ACP.
 
 ---
 
-## Credits & Inspiration
+## Local Development & Verification
 
-ALOHA Studio builds directly on the ideas and work of:
+Prerequisites: Node.js 22+ (24 LTS in Docker/CI), OpenResty + LuaJIT + LuaRocks (`lapis`, `lsqlite3`, `etlua`, `pgmoon`), `sqlite3`, `zstd`, `git`.
 
-- **André Staltz (André Medeiros)** — Creator of the **ALOHA Stack** ([`staltz.com/aloha-stack.html`](https://staltz.com/aloha-stack.html) & [`staltz.com/ALOHA.md`](https://staltz.com/ALOHA.md)), whose vision of zero-build live OpenResty/Lapis/HTMX/Alpine.js apps, audit-only Git, self-healing error watchers, and post-commit AI review inspired this project.
-- **OpenResty**, **Lapis** (Leaf Corcoran), **HTMX** (Big Sky Software), and **Alpine.js** (Caleb Porzio) — The fast, zero-build runtime stack at the heart of ALOHA.
-- **Cloudron** ([`cloudron.io`](https://www.cloudron.io)) — Self-hosting platform, Community App `CloudronVersions.json` specification, OIDC, mail (`sendmail`/`recvmail`), PostgreSQL, and backup infrastructure.
-- **Agent Client Protocol (ACP)** and the open coding-agent CLI ecosystem (**OpenCode**, **Claude Code**, **OpenAI Codex CLI**, **Google Gemini CLI**, **Goose**, **Pi**).
-- **Kernbox** ([`patattzel/kernbox`](https://github.com/patattzel/kernbox)) & **KernDesk** ([`patattzel/kerndesk`](https://github.com/patattzel/kerndesk)) — Cloudron `--read-only` container security patterns (AES-256-GCM Secret Vault, SSRF-safe proxy, OIDC SSO, `setpriv --no-new-privs` privilege separation, and `CloudronVersions.json` publishing).
+```bash
+npm ci
+npm run typecheck
+npm test
+npm run build
+npm run cloudron:verify
+```
 
-See [CREDITS.md](CREDITS.md) for full details and references.
+Start locally (dev mode with local sign-in):
+
+```bash
+ALOHA_DEV_AUTH=1 ALOHA_DATA_DIR=./data ALOHA_RUN_DIR=/tmp/aloha-run npm run start
+# Studio UI:  http://127.0.0.1:3000
+# Live Site:  http://127.0.0.1:3001
+```
+
+Install on Cloudron 10+ via Community App Catalog:
+
+```text
+https://raw.githubusercontent.com/patattzel/ALOHA/main/CloudronVersions.json
+```

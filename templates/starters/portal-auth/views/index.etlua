@@ -1,0 +1,48 @@
+<section class="aloha-hero" data-aloha="Hero Section">
+  <div class="aloha-row">
+    <span class="aloha-badge aloha-badge-accent">Team Workspace</span>
+    <span class="aloha-badge aloha-badge-neutral"><%= project_count or 0 %> projects · <%= member_count or 0 %> members</span>
+  </div>
+  <h1>Organize projects, team tasks, and announcements in one calm place.</h1>
+  <p class="aloha-hero-lead">
+    Sign in to track your team’s projects, check off tasks live without page reloads, and receive daily workspace digests right in your inbox.
+  </p>
+  <div class="aloha-row" data-aloha="Hero Actions">
+    <% if current_user then %>
+      <a href="/dashboard" class="aloha-btn aloha-btn-primary">Go to Dashboard</a>
+      <a href="/projects" class="aloha-btn aloha-btn-ghost">View Projects</a>
+    <% else %>
+      <a href="/register" class="aloha-btn aloha-btn-primary">Create Account</a>
+      <a href="/login" class="aloha-btn aloha-btn-ghost">Sign In</a>
+      <a href="/auth/magic" class="aloha-btn aloha-btn-ghost">Magic Link</a>
+    <% end %>
+  </div>
+</section>
+
+<section class="aloha-stack" data-aloha="Public Announcements Section">
+  <div class="aloha-between">
+    <h2>Latest Announcements</h2>
+    <% if current_user and current_user.role == "admin" then %>
+      <a href="/admin" class="aloha-btn aloha-btn-ghost aloha-btn-sm">Post Announcement</a>
+    <% end %>
+  </div>
+
+  <% if announcements and #announcements > 0 then %>
+    <div class="aloha-grid aloha-grid-2">
+      <% for _, item in ipairs(announcements) do %>
+        <article class="aloha-card" data-aloha="Announcement Card">
+          <div class="aloha-card-header">
+            <h3 class="aloha-card-title"><%= item.title %></h3>
+            <span class="aloha-badge aloha-badge-neutral"><%= item.created_at and item.created_at:sub(1, 10) or "" %></span>
+          </div>
+          <p class="aloha-muted"><%= item.body %></p>
+        </article>
+      <% end %>
+    </div>
+  <% else %>
+    <div class="aloha-empty" data-aloha="Empty Announcements">
+      <h3>No public announcements yet</h3>
+      <p class="aloha-muted">Admins can publish public updates from the Admin console.</p>
+    </div>
+  <% end %>
+</section>

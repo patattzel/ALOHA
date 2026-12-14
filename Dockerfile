@@ -1,0 +1,89 @@
+ARG BASE_IMAGE=cloudron/base:6.0.1
+FROM ${BASE_IMAGE}
+
+ARG NODE_VERSION=24.24.0
+
+# Install OpenResty, LuaJIT, LuaRocks 5.1, Lapis, lsqlite3, etlua, pgmoon, sqlite3, zstd, curl, xz-utils, procps
+RUN set -eux; \
+    export DEBIAN_FRONTEND=noninteractive; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+      curl xz-utils gnupg ca-certificates lsb-release build-essential git procps \
+      sqlite3 libsqlite3-dev zstd \
+      luajit libluajit-5.1-dev lua5.1 liblua5.1-0-dev luarocks \
+      libssl-dev util-linux; \
+    curl -fsSL https://openresty.org/package/pubkey.gpg | gpg --batch --yes --dearmor -o /usr/share/keyrings/openresty.gpg; \
+    echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/openresty.gpg] http://openresty.org/package/ubuntu $(lsb_release -sc) main" > /etc/apt/sources.list.d/openresty.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends openresty; \
+    luarocks --lua-version=5.1 install lapis; \
+    luarocks --lua-version=5.1 install lsqlite3; \
+    luarocks --lua-version=5.1 install etlua; \
+    luarocks --lua-version=5.1 install pgmoon; \
+    rm -rf /var/lib/apt/lists/* /tmp/*
+
+# Ensure Node.js >= 24 LTS cleanly across amd64 and arm64
+RUN set -eux; \
+    MAJOR="$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"; \
+    if [ "${MAJOR}" -lt 24 ]; then \
+      ARCH="$(dpkg --print-architecture)"; \
+      case "${ARCH}" in \
+        amd64) NODE_ARCH="x64" ;; \
+        arm64) NODE_ARCH="arm64" ;; \
+        *) echo "Unsupported architecture: ${ARCH}" >&2; exit 1 ;; \
+      esac; \
+      curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${NODE_ARCH}.tar.xz" -o /tmp/node.tar.xz; \
+      mkdir -p /usr/local/node-24; \
+      tar -xJf /tmp/node.tar.xz -C /usr/local/node-24 --strip-components=1; \
+      rm -f /tmp/node.tar.xz; \
+    fi
+
+ENV PATH="/usr/local/node-24/bin:${PATH}"
+
+# Pre-create unprivileged cloudron (UID 1000) and isolated aloha-app (UID/GID 2000) for --read-only rootfs
+RUN set -eux; \
+    if ! getent group cloudron >/dev/null; then groupadd --gid 1000 cloudron || groupadd --system cloudron; fi; \
+    if ! id -u cloudron >/dev/null 2>&1; then \
+      useradd --uid 1000 --gid cloudron --home-dir /app/data --shell /usr/sbin/nologin cloudron || \
+      useradd --system --gid cloudron --home-dir /app/data --shell /usr/sbin/nologin cloudron; \
+    fi; \
+    if ! getent group aloha-app >/dev/null; then groupadd --gid 2000 aloha-app; fi; \
+    if ! id -u aloha-app >/dev/null 2>&1; then \
+      useradd --uid 2000 --gid 2000 --no-create-home --home-dir /app/data/app --shell /usr/sbin/nologin aloha-app; \
+    fi; \
+    usermod -aG aloha-app cloudron || true
+
+# Pre-install OpenCode CLI for out-of-the-box BYO-CLI usage (optional/graceful)
+RUN npm install -g opencode-ai && npm cache clean --force || true
+
+WORKDIR /app/code
+
+COPY package.json package-lock.json ./
+RUN npm ci --include=dev
+
+COPY tsconfig.json tsconfig.server.json tsconfig.web.json vite.config.ts ./
+COPY src ./src
+COPY lua ./lua
+COPY templates ./templates
+COPY vendor ./vendor
+COPY scripts ./scripts
+COPY CloudronManifest.json DESCRIPTION.md POSTINSTALL.md CHANGELOG.md logo.png logo.svg ./
+COPY start.sh /app/code/start.sh
+
+RUN npm run build \
+    && npm run cloudron:verify \
+    && npm prune --omit=dev \
+    && npm cache clean --force \
+    && chmod 0755 /app/code/start.sh \
+    && mkdir -p /app/data /run/aloha /tmp/node-compile-cache \
+    && rm -rf /root/.npm /tmp/node-compile-cache/*
+
+ENV NODE_ENV="production" \
+    PORT="3000" \
+    LIVE_PORT="3001" \
+    ALOHA_DATA_DIR="/app/data" \
+    ALOHA_RUN_DIR="/run/aloha"
+
+EXPOSE 3000 3001
+
+CMD ["/app/code/start.sh"]

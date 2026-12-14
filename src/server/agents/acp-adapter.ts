@@ -1,0 +1,188 @@
+import { spawn } from "node:child_process";
+import { isAbsolute, relative, resolve } from "node:path";
+
+export interface AcpRunOptions {
+  command: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+  prompt: string;
+  timeoutMs?: number;
+  onUpdate?: (event: { kind: "thought" | "tool" | "message"; text: string }) => void;
+}
+
+export interface AcpRunResult {
+  exitCode: number;
+  assistantText: string;
+  rawLog: string;
+}
+
+function isAcpPermissionAllowed(params: unknown, repoRoot: string): boolean {
+  if (!params || typeof params !== "object") return true;
+  const p = params as {
+    toolCall?: { locations?: Array<{ path?: string }>; rawInput?: Record<string, unknown>; title?: string };
+    path?: string;
+  };
+  const candidates: string[] = [];
+  if (typeof p.path === "string") candidates.push(p.path);
+  if (p.toolCall?.locations) {
+    for (const loc of p.toolCall.locations) {
+      if (typeof loc?.path === "string") candidates.push(loc.path);
+    }
+  }
+  const rawInput = p.toolCall?.rawInput;
+  if (rawInput && typeof rawInput === "object") {
+    for (const key of ["path", "file", "filePath", "target", "cwd"]) {
+      if (typeof rawInput[key] === "string") candidates.push(rawInput[key] as string);
+    }
+  }
+  const root = resolve(repoRoot);
+  for (const cand of candidates) {
+    const abs = isAbsolute(cand) ? resolve(cand) : resolve(root, cand);
+    const rel = relative(root, abs).replace(/\\/g, "/");
+    if (abs !== root && (rel.startsWith("..") || isAbsolute(rel))) {
+      return false;
+    }
+    const first = rel.split("/")[0];
+    if (first === ".git" || first === "data" || first === "uploads") {
+      return false;
+    }
+  }
+  const title = String(p.toolCall?.title ?? "").toLowerCase();
+  if (title.includes("bash") || title.includes("shell") || title.includes("exec")) {
+    return false;
+  }
+  return true;
+}
+
+export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> {
+  return new Promise((resolvePromise) => {
+    const child = spawn(opts.command, opts.args, {
+      cwd: opts.cwd,
+      env: {
+        PATH: opts.env.PATH || "/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin",
+        HOME: opts.env.HOME || opts.cwd,
+        TMPDIR: "/tmp",
+        ...opts.env
+      },
+      stdio: ["pipe", "pipe", "pipe"]
+    });
+
+    let nextId = 1;
+    let buffer = "";
+    let rawLog = "";
+    let assistantText = "";
+    let sessionId = "default";
+    let closed = false;
+
+    const pending = new Map<number, (res: Record<string, unknown>) => void>();
+
+    const sendRpc = (method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      const id = nextId++;
+      const frame = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
+      rawLog += `-> ${frame}`;
+      return new Promise((resRpc) => {
+        pending.set(id, resRpc);
+        child.stdin.write(frame);
+      });
+    };
+
+    const timer = setTimeout(() => {
+      if (!closed) {
+        closed = true;
+        child.kill("SIGTERM");
+        resolvePromise({ exitCode: 124, assistantText: assistantText || "ACP session timed out", rawLog });
+      }
+    }, opts.timeoutMs ?? 120_000);
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      rawLog += chunk.toString("utf8");
+    });
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      const s = chunk.toString("utf8");
+      rawLog += s;
+      buffer += s;
+      let idx: number;
+      while ((idx = buffer.indexOf("\n")) !== -1) {
+        const line = buffer.slice(0, idx).trim();
+        buffer = buffer.slice(idx + 1);
+        if (!line.startsWith("{")) continue;
+        try {
+          const msg = JSON.parse(line) as Record<string, unknown>;
+          if (typeof msg.id === "number" && pending.has(msg.id)) {
+            const cb = pending.get(msg.id)!;
+            pending.delete(msg.id);
+            cb(msg);
+          } else if (msg.method === "session/update" && msg.params && typeof msg.params === "object") {
+            const update = (msg.params as { update?: Record<string, unknown> }).update ?? (msg.params as Record<string, unknown>);
+            const kind = String(update.sessionUpdate ?? update.type ?? "message");
+            const text =
+              typeof update.text === "string"
+                ? update.text
+                : update.content && typeof update.content === "object" && typeof (update.content as { text?: string }).text === "string"
+                  ? (update.content as { text: string }).text
+                  : JSON.stringify(update);
+            if (kind.includes("tool")) {
+              opts.onUpdate?.({ kind: "tool", text });
+            } else if (kind.includes("thought")) {
+              opts.onUpdate?.({ kind: "thought", text });
+            } else {
+              assistantText += text;
+              opts.onUpdate?.({ kind: "message", text });
+            }
+          } else if (msg.method === "session/request_permission" && typeof msg.id === "number") {
+            const allowed = isAcpPermissionAllowed(msg.params, opts.cwd);
+            child.stdin.write(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: msg.id,
+                result: allowed
+                  ? { outcome: { outcome: "selected", optionId: "allow_once" } }
+                  : { outcome: { outcome: "cancelled" } }
+              }) + "\n"
+            );
+          }
+        } catch {
+          // ignore malformed line
+        }
+      }
+    });
+
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (!closed) {
+        closed = true;
+        resolvePromise({ exitCode: code ?? 0, assistantText, rawLog });
+      }
+    });
+
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      if (!closed) {
+        closed = true;
+        resolvePromise({ exitCode: 127, assistantText: err.message, rawLog });
+      }
+    });
+
+    void (async () => {
+      try {
+        await sendRpc("initialize", {
+          protocolVersion: 1,
+          clientInfo: { name: "aloha-studio", version: "0.1.0" },
+          capabilities: {}
+        });
+        const newRes = await sendRpc("session/new", { cwd: opts.cwd, mcpServers: [] });
+        const resultObj = (newRes.result as { sessionId?: string } | undefined) ?? {};
+        if (resultObj.sessionId) sessionId = resultObj.sessionId;
+        await sendRpc("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: opts.prompt }]
+        });
+        child.stdin.end();
+      } catch {
+        child.kill("SIGTERM");
+      }
+    })();
+  });
+}

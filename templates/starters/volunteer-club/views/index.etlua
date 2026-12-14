@@ -1,0 +1,253 @@
+<section class="aloha-hero" data-aloha="Volunteer Hero">
+  <div class="aloha-between">
+    <div class="aloha-stack aloha-stack-sm">
+      <div class="aloha-row">
+        <span class="aloha-badge aloha-badge-accent">Community Roster</span>
+        <span class="aloha-badge aloha-badge-neutral"><%= stats and stats.open_slots or 0 %> open slots remaining</span>
+      </div>
+      <h1>Volunteer Shift Planner</h1>
+      <p class="aloha-hero-lead">
+        Pick a shift that fits your schedule, sign up in seconds, and receive an automatic confirmation email.
+      </p>
+    </div>
+    <div class="aloha-row">
+      <% if current_user and current_user.role == "admin" then %>
+        <a href="/export.csv" class="aloha-btn aloha-btn-ghost" data-aloha="CSV Export Button">Export CSV</a>
+      <% elseif not current_user then %>
+        <a href="/login" class="aloha-btn aloha-btn-ghost" data-aloha="Organizer Sign In Button">Organizer Sign In</a>
+        <a href="/register" class="aloha-btn aloha-btn-primary" data-aloha="Organizer Register Button">Register</a>
+      <% end %>
+    </div>
+  </div>
+</section>
+
+<% if current_user and current_user.role == "admin" then %>
+<div x-data="{ showAdd: false }" class="aloha-stack aloha-stack-sm" data-aloha="New Shift Drawer">
+  <div class="aloha-between">
+    <h2>Organizer Tools</h2>
+    <button type="button" class="aloha-btn aloha-btn-primary aloha-btn-sm" @click="showAdd = !showAdd">
+      <span x-text="showAdd ? 'Hide New Shift Form' : '+ Add Volunteer Shift'">+ Add Volunteer Shift</span>
+    </button>
+  </div>
+
+  <section x-show="showAdd" x-cloak class="aloha-card" data-aloha="Create Shift Card">
+    <form
+      method="post"
+      action="/shifts"
+      hx-post="/shifts"
+      hx-target="#shifts-board"
+      hx-select="#shifts-board"
+      hx-swap="outerHTML"
+      @submit="showAdd = false"
+      class="aloha-grid aloha-grid-2"
+      data-aloha="New Shift Form"
+    >
+      <input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />
+      <input type="hidden" name="filter_category" value="<%= active_category or 'All' %>" />
+      <input type="hidden" name="q" value="<%= q or '' %>" />
+
+      <div class="aloha-field">
+        <label for="shift-title">Shift title</label>
+        <input id="shift-title" name="title" type="text" required placeholder="e.g. Ticket Booth Morning" />
+      </div>
+      <div class="aloha-field">
+        <label for="shift-category">Category</label>
+        <select id="shift-category" name="category">
+          <% for _, cat in ipairs(categories or {}) do %>
+            <option value="<%= cat %>"><%= cat %></option>
+          <% end %>
+        </select>
+      </div>
+      <div class="aloha-field">
+        <label for="shift-date">Date</label>
+        <input id="shift-date" name="shift_date" type="date" required value="2026-06-20" />
+      </div>
+      <div class="aloha-field">
+        <label for="shift-time">Time slot</label>
+        <input id="shift-time" name="time_slot" type="text" required placeholder="e.g. 09:00 - 12:00" />
+      </div>
+      <div class="aloha-field">
+        <label for="shift-location">Location</label>
+        <input id="shift-location" name="location" type="text" placeholder="e.g. Main Tent" />
+      </div>
+      <div class="aloha-field">
+        <label for="shift-capacity">Volunteers needed</label>
+        <input id="shift-capacity" name="capacity" type="number" min="1" max="500" value="4" required />
+      </div>
+      <div>
+        <button type="submit" class="aloha-btn aloha-btn-primary">Create Shift</button>
+      </div>
+    </form>
+  </section>
+</div>
+<% end %>
+
+<div id="shifts-board" class="aloha-stack" data-aloha="Shifts Board">
+  <% if alert_msg and alert_msg ~= "" then %>
+    <div class="aloha-alert <%= alert_kind == 'danger' and 'aloha-alert-danger' or (alert_kind == 'warning' and 'aloha-alert-warning' or (alert_kind == 'info' and 'aloha-alert-info' or 'aloha-alert-success')) %>" role="alert">
+      <%= alert_msg %>
+    </div>
+  <% end %>
+
+  <section class="aloha-stat-grid" data-aloha="Roster Summary Stats">
+    <div class="aloha-stat">
+      <span class="aloha-stat-label">Total Shifts</span>
+      <span class="aloha-stat-value"><%= stats and stats.shifts or 0 %></span>
+      <span class="aloha-stat-meta">Across all categories</span>
+    </div>
+    <div class="aloha-stat">
+      <span class="aloha-stat-label">Open Slots</span>
+      <span class="aloha-stat-value"><%= stats and stats.open_slots or 0 %></span>
+      <span class="aloha-stat-meta">Still needed</span>
+    </div>
+    <div class="aloha-stat">
+      <span class="aloha-stat-label">Volunteers Signed Up</span>
+      <span class="aloha-stat-value"><%= stats and stats.signups or 0 %></span>
+      <span class="aloha-stat-meta">Out of <%= stats and stats.capacity or 0 %> total spots</span>
+    </div>
+  </section>
+
+  <section class="aloha-between" data-aloha="Category Filter Bar">
+    <div class="aloha-row" role="navigation" aria-label="Shift categories">
+      <a
+        href="/?category=All"
+        hx-get="/?category=All&amp;q=<%= q or '' %>"
+        hx-target="#shifts-board"
+        hx-select="#shifts-board"
+        hx-swap="outerHTML"
+        class="aloha-chip <%= (active_category == 'All' or not active_category) and 'aloha-chip-active' or '' %>"
+      >All</a>
+      <% for _, cat in ipairs(categories or {}) do %>
+        <a
+          href="/?category=<%= cat %>"
+          hx-get="/?category=<%= cat %>&amp;q=<%= q or '' %>"
+          hx-target="#shifts-board"
+          hx-select="#shifts-board"
+          hx-swap="outerHTML"
+          class="aloha-chip <%= active_category == cat and 'aloha-chip-active' or '' %>"
+        ><%= cat %></a>
+      <% end %>
+    </div>
+
+    <form
+      method="get"
+      action="/"
+      hx-get="/"
+      hx-target="#shifts-board"
+      hx-select="#shifts-board"
+      hx-swap="outerHTML"
+      class="aloha-row"
+    >
+      <input type="hidden" name="category" value="<%= active_category or 'All' %>" />
+      <label for="shift-search" class="aloha-sr-only">Search shifts</label>
+      <input id="shift-search" name="q" type="search" value="<%= q or "" %>" placeholder="Search shift or location..." />
+      <button type="submit" class="aloha-btn aloha-btn-ghost aloha-btn-sm">Search</button>
+    </form>
+  </section>
+
+  <% if shifts and #shifts > 0 then %>
+    <section class="aloha-grid aloha-grid-2" data-aloha="Shift Cards Grid">
+      <% for _, sh in ipairs(shifts) do %>
+        <article class="aloha-card" data-aloha="Shift Card" x-data="{ openSignup: false }">
+          <div class="aloha-card-header">
+            <div>
+              <span class="aloha-badge aloha-badge-neutral"><%= sh.category %></span>
+              <h3 class="aloha-card-title" style="margin-top: 0.4rem;"><%= sh.title %></h3>
+            </div>
+            <span class="aloha-badge <%= sh.open_slots > 0 and 'aloha-badge-success' or 'aloha-badge-warning' %>">
+              <%= sh.open_slots %> / <%= sh.capacity %> open
+            </span>
+          </div>
+
+          <div class="aloha-card-body">
+            <p class="aloha-muted">
+              <strong><%= sh.shift_date %></strong> · <%= sh.time_slot %>
+              <% if sh.location and sh.location ~= "" then %>
+                · <%= sh.location %>
+              <% end %>
+            </p>
+
+            <% if sh.signups and #sh.signups > 0 then %>
+              <div class="aloha-stack aloha-stack-sm">
+                <span class="aloha-help">Signed-up volunteers:</span>
+                <% for _, sg in ipairs(sh.signups) do %>
+                  <div class="aloha-list-row">
+                    <span>
+                      <strong><%= sg.volunteer_name %></strong>
+                      <% if sg.notes and sg.notes ~= "" then %>
+                        <span class="aloha-help"> · <%= sg.notes %></span>
+                      <% end %>
+                    </span>
+                    <% if current_user and current_user.role == "admin" then %>
+                      <form
+                        method="post"
+                        action="/signups/<%= sg.id %>/cancel"
+                        hx-post="/signups/<%= sg.id %>/cancel"
+                        hx-target="#shifts-board"
+                        hx-select="#shifts-board"
+                        hx-swap="outerHTML"
+                      >
+                        <input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />
+                        <input type="hidden" name="filter_category" value="<%= active_category or 'All' %>" />
+                        <input type="hidden" name="q" value="<%= q or '' %>" />
+                        <button type="submit" class="aloha-btn aloha-btn-ghost aloha-btn-sm">Remove</button>
+                      </form>
+                    <% end %>
+                  </div>
+                <% end %>
+              </div>
+            <% else %>
+              <p class="aloha-help">No volunteers signed up yet — be the first!</p>
+            <% end %>
+
+            <% if sh.open_slots > 0 then %>
+              <div>
+                <button type="button" class="aloha-btn aloha-btn-primary aloha-btn-sm" @click="openSignup = !openSignup">
+                  <span x-text="openSignup ? 'Close Form' : 'Sign Up for Shift'">Sign Up for Shift</span>
+                </button>
+              </div>
+
+              <form
+                x-show="openSignup"
+                x-cloak
+                method="post"
+                action="/shifts/<%= sh.id %>/signup"
+                hx-post="/shifts/<%= sh.id %>/signup"
+                hx-target="#shifts-board"
+                hx-select="#shifts-board"
+                hx-swap="outerHTML"
+                class="aloha-stack aloha-stack-sm"
+                data-aloha="Shift Signup Form"
+              >
+                <input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />
+                <input type="hidden" name="filter_category" value="<%= active_category or 'All' %>" />
+                <input type="hidden" name="q" value="<%= q or '' %>" />
+                <div class="aloha-field">
+                  <label for="vol-name-<%= sh.id %>">Your name</label>
+                  <input id="vol-name-<%= sh.id %>" name="volunteer_name" type="text" required placeholder="Samira Patel" />
+                </div>
+                <div class="aloha-field">
+                  <label for="vol-email-<%= sh.id %>">Email for confirmation</label>
+                  <input id="vol-email-<%= sh.id %>" name="volunteer_email" type="email" required placeholder="samira@example.org" />
+                </div>
+                <div class="aloha-field">
+                  <label for="vol-notes-<%= sh.id %>">Notes (optional)</label>
+                  <input id="vol-notes-<%= sh.id %>" name="notes" type="text" placeholder="Dietary or equipment notes" />
+                </div>
+                <button type="submit" class="aloha-btn aloha-btn-primary aloha-btn-sm">Confirm Signup</button>
+              </form>
+            <% else %>
+              <span class="aloha-badge aloha-badge-neutral">Shift Full</span>
+            <% end %>
+          </div>
+        </article>
+      <% end %>
+    </section>
+  <% else %>
+    <div class="aloha-empty" data-aloha="Empty Shifts State">
+      <h3>No shifts match this filter</h3>
+      <p class="aloha-muted">Switch categories<% if current_user and current_user.role == "admin" then %> or add a new shift using the button above<% end %>.</p>
+      <a href="/" class="aloha-btn aloha-btn-ghost aloha-btn-sm">Show All Shifts</a>
+    </div>
+  <% end %>
+</div>

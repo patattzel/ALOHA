@@ -1,0 +1,772 @@
+import crypto from "node:crypto";
+import { execFile, spawn } from "node:child_process";
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { promisify } from "node:util";
+import { renderThemeCss } from "../../shared/theme-presets.js";
+import type {
+  CheckpointSummary,
+  LuaGateResult,
+  PublishMode,
+  RestoreMode,
+  ThemeTokens
+} from "../../shared/types.js";
+import { validateAppDirectory } from "../security/lua-gate.js";
+
+const execFileAsync = promisify(execFile);
+const VALID_SNAPSHOT_NAME = /^snap_[0-9]+_[a-f0-9]+\.sqlite\.zst$/;
+
+export class LuaGateBlockedError extends Error {
+  constructor(
+    message: string,
+    readonly gate: LuaGateResult
+  ) {
+    super(message);
+    this.name = "LuaGateBlockedError";
+  }
+}
+
+export interface TimeMachineOptions {
+  appRepoDir: string;
+  publishedDir: string;
+  appDbPath: string;
+  snapshotsDir: string;
+  gitDir?: string;
+  templatesDir: string;
+  vendorDir: string;
+  luaSdkDir: string;
+  maxSnapshots?: number;
+}
+
+export class TimeMachine {
+  private readonly maxSnapshots: number;
+  private readonly gitDir: string;
+
+  constructor(readonly options: TimeMachineOptions) {
+    this.maxSnapshots = options.maxSnapshots ?? 50;
+    this.gitDir = resolve(options.gitDir ?? join(dirname(options.snapshotsDir), "app-repo.git"));
+  }
+
+  private async git(args: string[]): Promise<string> {
+    mkdirSync(this.gitDir, { recursive: true, mode: 0o700 });
+    const strayGit = join(this.options.appRepoDir, ".git");
+    if (existsSync(strayGit)) {
+      rmSync(strayGit, { recursive: true, force: true });
+    }
+    const { stdout } = await execFileAsync(
+      "git",
+      [
+        "--git-dir",
+        this.gitDir,
+        "--work-tree",
+        this.options.appRepoDir,
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        ...args
+      ],
+      {
+        cwd: this.options.appRepoDir,
+        timeout: 30_000,
+        env: {
+          PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+          GIT_TERMINAL_PROMPT: "0",
+          GIT_CONFIG_NOSYSTEM: "1",
+          HOME: this.gitDir
+        }
+      }
+    );
+    return stdout.trim();
+  }
+
+  private ensureRepoGitConfig(): void {
+    mkdirSync(this.gitDir, { recursive: true, mode: 0o700 });
+    mkdirSync(this.options.appRepoDir, { recursive: true, mode: 0o2770 });
+    const strayGit = join(this.options.appRepoDir, ".git");
+    if (existsSync(strayGit)) {
+      rmSync(strayGit, { recursive: true, force: true });
+    }
+  }
+
+  isInitialized(): boolean {
+    return (
+      existsSync(join(this.gitDir, "HEAD")) &&
+      existsSync(join(this.options.appRepoDir, "app.lua"))
+    );
+  }
+
+  async initializeFromStarter(opts: {
+    starterId: string;
+    siteName: string;
+    theme?: ThemeTokens;
+    safeMode: boolean;
+    publishMode: PublishMode;
+  }): Promise<CheckpointSummary> {
+    const starterDir = resolve(this.options.templatesDir, "starters", opts.starterId);
+    const chosenStarter = existsSync(starterDir)
+      ? starterDir
+      : resolve(this.options.templatesDir, "starters", "blank");
+
+    mkdirSync(this.options.appRepoDir, { recursive: true, mode: 0o2770 });
+    mkdirSync(dirname(this.options.appDbPath), { recursive: true, mode: 0o2770 });
+    mkdirSync(this.options.snapshotsDir, { recursive: true, mode: 0o700 });
+    mkdirSync(this.gitDir, { recursive: true, mode: 0o700 });
+    mkdirSync(this.options.publishedDir, { recursive: true, mode: 0o2750 });
+
+    // Clean workspace files while preserving data/, uploads/, and Studio-owned gitDir history
+    for (const entry of readdirSync(this.options.appRepoDir)) {
+      if (entry === "data" || entry === "uploads") continue;
+      rmSync(join(this.options.appRepoDir, entry), { recursive: true, force: true });
+    }
+
+    cpSync(chosenStarter, this.options.appRepoDir, { recursive: true });
+
+    const sharedCssDir = resolve(this.options.templatesDir, "shared", "static", "css");
+    const targetCssDir = join(this.options.appRepoDir, "static", "css");
+    mkdirSync(targetCssDir, { recursive: true, mode: 0o2770 });
+    if (existsSync(sharedCssDir)) {
+      cpSync(sharedCssDir, targetCssDir, { recursive: true });
+    }
+
+    if (opts.theme) {
+      writeFileSync(join(targetCssDir, "theme.css"), renderThemeCss(opts.theme), {
+        encoding: "utf8",
+        mode: 0o660
+      });
+    }
+
+    const targetVendorDir = join(this.options.appRepoDir, "static", "vendor");
+    mkdirSync(targetVendorDir, { recursive: true, mode: 0o2770 });
+    if (existsSync(this.options.vendorDir)) {
+      cpSync(this.options.vendorDir, targetVendorDir, { recursive: true });
+    }
+
+    const gitignoreContent = [
+      "data/",
+      "uploads/",
+      "logs/",
+      "*.sqlite",
+      "*.sqlite-*",
+      "*.db",
+      "*.db-*",
+      ".aloha-agents.log",
+      "client_body_temp/",
+      "proxy_temp/",
+      ".env",
+      ""
+    ].join("\n");
+    writeFileSync(join(this.options.appRepoDir, ".gitignore"), gitignoreContent, {
+      encoding: "utf8",
+      mode: 0o660
+    });
+
+    this.setGroupWritableRecursive(this.options.appRepoDir);
+
+    if (!existsSync(join(this.gitDir, "HEAD"))) {
+      await this.git(["init", "-b", "main"]);
+      await this.git(["config", "user.name", "ALOHA Studio"]);
+      await this.git(["config", "user.email", "studio@aloha.local"]);
+    }
+
+    if (!existsSync(this.options.appDbPath)) {
+      await execFileAsync("sqlite3", [this.options.appDbPath, "PRAGMA journal_mode=WAL;"]);
+      try {
+        chmodSync(this.options.appDbPath, 0o660);
+      } catch {
+        // ignore
+      }
+    }
+
+    const cp = await this.createCheckpoint({
+      subject: `feat: Initialize ${opts.siteName} from ${opts.starterId} template`,
+      agent: "studio",
+      model: "starter-template",
+      trigger: "starter-init",
+      costUsd: 0,
+      safeMode: opts.safeMode,
+      forcePublish: true,
+      publishMode: opts.publishMode
+    });
+
+    return cp;
+  }
+
+  private setGroupWritableRecursive(dir: string): void {
+    try {
+      for (const entry of readdirSync(dir)) {
+        if (entry === ".git") continue;
+        const full = join(dir, entry);
+        const st = lstatSync(full);
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) {
+          chmodSync(full, 0o2770);
+          this.setGroupWritableRecursive(full);
+        } else {
+          chmodSync(full, 0o660);
+        }
+      }
+    } catch {
+      // Best-effort permission hygiene
+    }
+  }
+
+  async takeDbSnapshot(): Promise<{ filename: string; bytes: number } | null> {
+    if (!existsSync(this.options.appDbPath)) {
+      return null;
+    }
+    mkdirSync(this.options.snapshotsDir, { recursive: true, mode: 0o700 });
+    const stamp = new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14);
+    const uid = crypto.randomBytes(4).toString("hex");
+    const rawTmp = join(this.options.snapshotsDir, `snap_${stamp}_${uid}.sqlite`);
+    const zstName = `snap_${stamp}_${uid}.sqlite.zst`;
+    const zstPath = join(this.options.snapshotsDir, zstName);
+
+    try {
+      const escapedTmp = rawTmp.replace(/'/g, "''");
+      await execFileAsync("sqlite3", [this.options.appDbPath, `VACUUM INTO '${escapedTmp}';`], {
+        timeout: 30_000
+      });
+      await execFileAsync("zstd", ["-q", "-f", "-o", zstPath, rawTmp], { timeout: 30_000 });
+      chmodSync(zstPath, 0o600);
+      const size = statSync(zstPath).size;
+      this.pruneSnapshots();
+      return { filename: zstName, bytes: size };
+    } finally {
+      rmSync(rawTmp, { force: true });
+    }
+  }
+
+  private pruneSnapshots(): void {
+    try {
+      const files = readdirSync(this.options.snapshotsDir)
+        .filter((f) => VALID_SNAPSHOT_NAME.test(f))
+        .sort()
+        .reverse();
+      for (const stale of files.slice(this.maxSnapshots)) {
+        rmSync(join(this.options.snapshotsDir, stale), { force: true });
+      }
+    } catch {
+      // ignore pruning failures
+    }
+  }
+
+  async createCheckpoint(opts: {
+    subject: string;
+    agent: string;
+    model: string;
+    trigger: string;
+    costUsd: number;
+    safeMode: boolean;
+    publishMode: PublishMode;
+    forcePublish?: boolean;
+  }): Promise<CheckpointSummary> {
+    this.ensureRepoGitConfig();
+    const gate = await validateAppDirectory(this.options.appRepoDir, { safeMode: opts.safeMode });
+    if (!gate.passed) {
+      const first = gate.blocks[0];
+      throw new LuaGateBlockedError(
+        `Security & syntax gate blocked save (${first?.file ?? "app"}: ${first?.message ?? "validation failed"})`,
+        gate
+      );
+    }
+
+    const snap = await this.takeDbSnapshot();
+    await this.git(["add", "-A"]);
+
+    const message = [
+      opts.subject.replace(/\r?\n/g, " ").slice(0, 120),
+      "",
+      `Agent: ${opts.agent}`,
+      `Model: ${opts.model}`,
+      `Trigger: ${opts.trigger}`,
+      ...(snap ? [`Snapshot-DB: ${snap.filename}`] : []),
+      `Cost-USD: ${opts.costUsd.toFixed(4)}`
+    ].join("\n");
+
+    await this.git(["commit", "--allow-empty", "-m", message]);
+    const sha = await this.git(["rev-parse", "HEAD"]);
+
+    if (opts.publishMode === "turbo" || opts.forcePublish) {
+      await this.syncPublishedFromRepo(opts.safeMode);
+    }
+
+    const createdAt = new Date().toISOString();
+    return {
+      sha,
+      shortSha: sha.slice(0, 7),
+      subject: opts.subject,
+      trigger: opts.trigger,
+      agent: opts.agent,
+      model: opts.model,
+      snapshotDb: snap?.filename ?? null,
+      snapshotBytes: snap?.bytes ?? null,
+      costUsd: opts.costUsd,
+      createdAt,
+      isPublished: opts.publishMode === "turbo" || Boolean(opts.forcePublish),
+      isLastGood: false
+    };
+  }
+
+  async syncPublishedFromRepo(safeMode: boolean): Promise<void> {
+    const gate = await validateAppDirectory(this.options.appRepoDir, { safeMode });
+    if (!gate.passed) {
+      const first = gate.blocks[0];
+      throw new LuaGateBlockedError(
+        `Cannot publish: gate blocked (${first?.file ?? "app"}: ${first?.message ?? "validation failed"})`,
+        gate
+      );
+    }
+
+    mkdirSync(this.options.publishedDir, { recursive: true, mode: 0o2750 });
+    const repoEntries = new Set<string>();
+
+    const copyDirFiltered = (srcDir: string, dstDir: string) => {
+      mkdirSync(dstDir, { recursive: true, mode: 0o2750 });
+      for (const entry of readdirSync(srcDir)) {
+        if (entry === ".git" || entry === "data" || entry === "uploads" || entry === ".aloha-agents.log") {
+          continue;
+        }
+        const src = join(srcDir, entry);
+        const dst = join(dstDir, entry);
+        const st = lstatSync(src);
+        if (st.isSymbolicLink()) {
+          throw new Error(`Symbolic link forbidden in app repository: ${relative(this.options.appRepoDir, src)}`);
+        }
+        const rel = relative(this.options.appRepoDir, src);
+        repoEntries.add(rel);
+        if (st.isDirectory()) {
+          copyDirFiltered(src, dst);
+        } else {
+          cpSync(src, dst);
+          try {
+            chmodSync(dst, 0o640);
+          } catch {
+            // ignore
+          }
+        }
+      }
+    };
+
+    copyDirFiltered(this.options.appRepoDir, this.options.publishedDir);
+
+    // Prune files deleted in repo from publishedDir
+    const pruneDir = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        const rel = relative(this.options.publishedDir, full);
+        if (!repoEntries.has(rel)) {
+          rmSync(full, { recursive: true, force: true });
+        } else if (lstatSync(full).isDirectory()) {
+          pruneDir(full);
+        }
+      }
+    };
+    pruneDir(this.options.publishedDir);
+  }
+
+  async publishCommit(sha: string | undefined, safeMode: boolean): Promise<string> {
+    const targetSha = sha && /^[a-f0-9]{7,40}$/i.test(sha)
+      ? await this.git(["rev-parse", sha])
+      : await this.git(["rev-parse", "HEAD"]);
+
+    // Validate the target commit tree in a clean temporary worktree before publishing
+    const tmpDir = join(this.options.snapshotsDir, `.publish-check-${Date.now()}`);
+    mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+    try {
+      const archive = await execFileAsync(
+        "git",
+        ["--git-dir", this.gitDir, "-c", "core.hooksPath=/dev/null", "archive", targetSha],
+        {
+          cwd: this.options.appRepoDir,
+          encoding: "buffer",
+          maxBuffer: 32 * 1024 * 1024
+        }
+      );
+      await new Promise<void>((resolvePromise, rejectPromise) => {
+        const tar = spawn("tar", ["-x", "-C", tmpDir]);
+        tar.on("error", rejectPromise);
+        tar.on("close", (code) =>
+          code === 0 ? resolvePromise() : rejectPromise(new Error(`tar extract failed (${code})`))
+        );
+        tar.stdin.end(archive.stdout);
+      });
+
+      const gate = await validateAppDirectory(tmpDir, { safeMode });
+      if (!gate.passed) {
+        const first = gate.blocks[0];
+        throw new LuaGateBlockedError(
+          `Cannot publish commit ${targetSha.slice(0, 7)}: ${first?.message ?? "gate failed"}`,
+          gate
+        );
+      }
+
+      // Sync checked files cleanly to publishedDir (update in-place first, prune removed paths after)
+      mkdirSync(this.options.publishedDir, { recursive: true, mode: 0o2750 });
+      const keepRelPaths = new Set<string>();
+      const copyIn = (srcDir: string, dstDir: string) => {
+        mkdirSync(dstDir, { recursive: true, mode: 0o2750 });
+        for (const entry of readdirSync(srcDir)) {
+          if (entry === ".git") continue;
+          const src = join(srcDir, entry);
+          const dst = join(dstDir, entry);
+          const st = lstatSync(src);
+          if (st.isSymbolicLink()) {
+            throw new Error(`Symbolic link forbidden in published commit: ${relative(tmpDir, src)}`);
+          }
+          keepRelPaths.add(relative(tmpDir, src));
+          if (st.isDirectory()) {
+            copyIn(src, dst);
+          } else {
+            cpSync(src, dst);
+          }
+        }
+      };
+      copyIn(tmpDir, this.options.publishedDir);
+      const pruneStale = (dir: string) => {
+        for (const entry of readdirSync(dir)) {
+          const full = join(dir, entry);
+          const rel = relative(this.options.publishedDir, full);
+          if (!keepRelPaths.has(rel)) {
+            rmSync(full, { recursive: true, force: true });
+          } else if (lstatSync(full).isDirectory()) {
+            pruneStale(full);
+          }
+        }
+      };
+      pruneStale(this.options.publishedDir);
+      this.setReadOnlyGroupAccess(this.options.publishedDir);
+      return targetSha;
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true });
+    }
+  }
+
+  private setReadOnlyGroupAccess(dir: string): void {
+    try {
+      chmodSync(dir, 0o2750);
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        const st = lstatSync(full);
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) {
+          this.setReadOnlyGroupAccess(full);
+        } else {
+          chmodSync(full, 0o640);
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  async listCheckpoints(
+    limit = 50,
+    publishedCommitSha: string | null = null,
+    lastGoodCommitSha: string | null = null
+  ): Promise<CheckpointSummary[]> {
+    if (!existsSync(join(this.gitDir, "HEAD"))) return [];
+    let rawLog = "";
+    try {
+      rawLog = await this.git([
+        "log",
+        `-n`,
+        String(limit),
+        `--format=%H%x1f%h%x1f%s%x1f%aI%x1f%b%x1e`
+      ]);
+    } catch {
+      return [];
+    }
+
+    const records = rawLog.split("\x1e").filter((r) => r.trim().length > 0);
+    return records.map((rec) => {
+      const [sha, shortSha, subject, createdAt, body = ""] = rec.trim().split("\x1f");
+      const getTrailer = (name: string): string | null => {
+        const m = body.match(new RegExp(`^${name}:\\s*(.+)$`, "m"));
+        return m ? m[1].trim() : null;
+      };
+      const snapName = getTrailer("Snapshot-DB");
+      let snapshotBytes: number | null = null;
+      if (snapName) {
+        const snapPath = join(this.options.snapshotsDir, snapName);
+        if (existsSync(snapPath)) {
+          snapshotBytes = statSync(snapPath).size;
+        }
+      }
+      const costRaw = getTrailer("Cost-USD");
+      return {
+        sha,
+        shortSha,
+        subject,
+        trigger: getTrailer("Trigger") ?? "prompt",
+        agent: getTrailer("Agent") ?? "studio",
+        model: getTrailer("Model") ?? "default",
+        snapshotDb: snapName,
+        snapshotBytes,
+        costUsd: costRaw ? Number.parseFloat(costRaw) || 0 : 0,
+        createdAt,
+        isPublished: publishedCommitSha === sha,
+        isLastGood: lastGoodCommitSha === sha
+      };
+    });
+  }
+
+  async getCheckpointDiff(sha: string): Promise<string> {
+    if (!/^[a-f0-9]{7,40}$/i.test(sha)) {
+      throw new Error("Invalid commit SHA");
+    }
+    const parentCheck = await this.git(["rev-list", "--max-count=2", sha]);
+    const hasParent = parentCheck.split(/\r?\n/).length > 1;
+    if (!hasParent) {
+      return await this.git(["show", "--stat", sha]);
+    }
+    return await this.git(["diff", `${sha}~1`, sha, "--", ".", ":!data", ":!uploads"]);
+  }
+
+  async restoreCheckpoint(opts: {
+    sha: string;
+    mode: RestoreMode;
+    safeMode: boolean;
+    publishMode: PublishMode;
+    forcePublish?: boolean;
+    beforeDatabaseSwap?: () => Promise<void>;
+  }): Promise<CheckpointSummary> {
+    if (!/^[a-f0-9]{7,40}$/i.test(opts.sha)) {
+      throw new Error("Invalid commit SHA");
+    }
+    const resolvedSha = await this.git(["rev-parse", opts.sha]);
+    const checkpoints = await this.listCheckpoints(100);
+    const target = checkpoints.find((c) => c.sha === resolvedSha);
+    if (!target) {
+      throw new Error(`Checkpoint ${opts.sha} not found`);
+    }
+
+    if (opts.mode === "code_and_data") {
+      if (!target.snapshotDb || !VALID_SNAPSHOT_NAME.test(target.snapshotDb)) {
+        throw new Error(`Checkpoint ${target.shortSha} does not have a valid database snapshot`);
+      }
+      const snapRoot = resolve(this.options.snapshotsDir);
+      const zstPath = resolve(snapRoot, target.snapshotDb);
+      if (!zstPath.startsWith(snapRoot + "/") || !existsSync(zstPath)) {
+        throw new Error(`Snapshot file missing or invalid: ${target.snapshotDb}`);
+      }
+      const tmpRestoreDb = `${this.options.appDbPath}.restore.${Date.now()}`;
+      try {
+        await execFileAsync("zstd", ["-d", "-q", "-f", "-o", tmpRestoreDb, zstPath], { timeout: 30_000 });
+        const integrity = await execFileAsync("sqlite3", [tmpRestoreDb, "PRAGMA integrity_check;"], {
+          timeout: 15_000
+        });
+        if (!integrity.stdout.trim().toLowerCase().includes("ok")) {
+          throw new Error("SQLite snapshot failed integrity check");
+        }
+        if (opts.beforeDatabaseSwap) {
+          await opts.beforeDatabaseSwap();
+        }
+        rmSync(`${this.options.appDbPath}-wal`, { force: true });
+        rmSync(`${this.options.appDbPath}-shm`, { force: true });
+        cpSync(tmpRestoreDb, this.options.appDbPath);
+        chmodSync(this.options.appDbPath, 0o660);
+      } finally {
+        rmSync(tmpRestoreDb, { force: true });
+      }
+    }
+
+    // Remove untracked app code files so restored tree matches target commit cleanly (preserving .gitignore, data/, uploads/)
+    await this.git(["clean", "-fd", "-e", "data/", "-e", "uploads/", "-e", ".aloha-agents.log"]);
+    await this.git(["checkout", resolvedSha, "--", "."]);
+    this.setGroupWritableRecursive(this.options.appRepoDir);
+
+    const modeLabel = opts.mode === "code_and_data" ? "Full Code + DB" : "Design & Features Only";
+    return await this.createCheckpoint({
+      subject: `restore: ${modeLabel} -> ${target.shortSha} (${target.subject.slice(0, 48)})`,
+      agent: "time-machine",
+      model: "rollback",
+      trigger: opts.mode === "code_and_data" ? "restore-full" : "restore-code",
+      costUsd: 0,
+      safeMode: opts.safeMode,
+      publishMode: opts.publishMode,
+      forcePublish: opts.forcePublish
+    });
+  }
+
+  async discardUncommittedChanges(): Promise<void> {
+    if (!existsSync(join(this.gitDir, "HEAD"))) return;
+    await this.git(["reset", "--hard", "HEAD"]);
+    await this.git(["clean", "-fd", "-e", "data/", "-e", "uploads/", "-e", ".aloha-agents.log"]);
+  }
+
+  async listEditableFiles(): Promise<Array<{ path: string; size: number; updatedAt: string }>> {
+    if (!existsSync(this.options.appRepoDir)) return [];
+    const results: Array<{ path: string; size: number; updatedAt: string }> = [];
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir)) {
+        if (entry === ".git" || entry === "data" || entry === "uploads" || entry === "vendor") continue;
+        const full = join(dir, entry);
+        const st = lstatSync(full);
+        if (st.isSymbolicLink()) continue;
+        if (st.isDirectory()) {
+          walk(full);
+        } else if (st.isFile()) {
+          results.push({
+            path: relative(this.options.appRepoDir, full).replace(/\\/g, "/"),
+            size: st.size,
+            updatedAt: st.mtime.toISOString()
+          });
+        }
+      }
+    };
+    walk(this.options.appRepoDir);
+    return results.sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  resolveSafeRepoPath(relPath: string): string {
+    if (typeof relPath !== "string" || relPath.includes("\0")) {
+      throw new Error(`Invalid file path: ${relPath}`);
+    }
+    const stripped = relPath.replace(/^\/+/, "").replace(/\\/g, "/");
+    if (!stripped) {
+      throw new Error(`Invalid or protected file path: ${relPath}`);
+    }
+    const repoRoot = resolve(this.options.appRepoDir);
+    const abs = resolve(repoRoot, stripped);
+    const normRel = relative(repoRoot, abs).replace(/\\/g, "/");
+    if (!normRel || normRel.startsWith("..") || isAbsolute(normRel)) {
+      throw new Error("Path traversal blocked");
+    }
+    const segments = normRel.split("/");
+    if (
+      segments[0] === ".git" ||
+      segments[0] === "data" ||
+      segments[0] === "uploads" ||
+      segments[0] === ".aloha-agents.log" ||
+      segments.includes(".git") ||
+      segments.includes("..")
+    ) {
+      throw new Error(`Invalid or protected file path: ${relPath}`);
+    }
+
+    let cur = repoRoot;
+    for (const seg of segments) {
+      cur = join(cur, seg);
+      if (existsSync(cur)) {
+        const st = lstatSync(cur);
+        if (st.isSymbolicLink()) {
+          throw new Error(`Symbolic link rejected at ${normRel}`);
+        }
+      }
+    }
+    return abs;
+  }
+
+  readRepoFile(relPath: string): string {
+    const abs = this.resolveSafeRepoPath(relPath);
+    return readFileSync(abs, "utf8");
+  }
+
+  async writeRepoFileChecked(opts: {
+    relPath: string;
+    content: string;
+    safeMode: boolean;
+    publishMode: PublishMode;
+    trigger?: string;
+    subject?: string;
+  }): Promise<CheckpointSummary> {
+    const abs = this.resolveSafeRepoPath(opts.relPath);
+    const hadFile = existsSync(abs);
+    const prevContent = hadFile ? readFileSync(abs, "utf8") : null;
+
+    mkdirSync(dirname(abs), { recursive: true, mode: 0o2770 });
+    writeFileSync(abs, opts.content, { encoding: "utf8", mode: 0o660 });
+
+    try {
+      return await this.createCheckpoint({
+        subject: opts.subject ?? `edit: Update ${opts.relPath}`,
+        agent: "studio",
+        model: opts.trigger === "appearance" ? "zero-cost-css" : "manual-edit",
+        trigger: opts.trigger ?? "manual-edit",
+        costUsd: 0,
+        safeMode: opts.safeMode,
+        publishMode: opts.publishMode
+      });
+    } catch (err) {
+      // Revert invalid edit so workspace never remains broken
+      if (hadFile && prevContent !== null) {
+        writeFileSync(abs, prevContent, { encoding: "utf8", mode: 0o660 });
+      } else {
+        rmSync(abs, { force: true });
+      }
+      throw err;
+    }
+  }
+
+  async exportStandaloneTarGz(siteName: string): Promise<Buffer> {
+    const stageDir = join(this.options.snapshotsDir, `.export-${Date.now()}`);
+    const bundleRoot = join(stageDir, "aloha-app");
+    const outTar = join(stageDir, "export.tar.gz");
+    mkdirSync(bundleRoot, { recursive: true, mode: 0o700 });
+
+    try {
+      const copySafeExport = (srcDir: string, dstDir: string) => {
+        mkdirSync(dstDir, { recursive: true, mode: 0o750 });
+        for (const entry of readdirSync(srcDir)) {
+          if (entry === ".git" || entry === "data" || entry === "uploads" || entry === ".aloha-agents.log") continue;
+          const src = join(srcDir, entry);
+          const dst = join(dstDir, entry);
+          const st = lstatSync(src);
+          if (st.isSymbolicLink()) continue;
+          if (st.isDirectory()) {
+            copySafeExport(src, dst);
+          } else if (st.isFile()) {
+            cpSync(src, dst);
+          }
+        }
+      };
+      copySafeExport(this.options.appRepoDir, bundleRoot);
+      mkdirSync(join(bundleRoot, "lua"), { recursive: true });
+      cpSync(this.options.luaSdkDir, join(bundleRoot, "lua"), { recursive: true });
+
+      mkdirSync(join(bundleRoot, "data"), { recursive: true });
+      if (existsSync(this.options.appDbPath)) {
+        const exportDb = join(bundleRoot, "data", "app.db").replace(/'/g, "''");
+        await execFileAsync("sqlite3", [this.options.appDbPath, `VACUUM INTO '${exportDb}';`]);
+      }
+
+      writeFileSync(
+        join(bundleRoot, "Dockerfile"),
+        `FROM openresty/openresty:noble
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential lua5.1 liblua5.1-0-dev luarocks sqlite3 libsqlite3-dev libssl-dev && \\
+    luarocks --lua-version=5.1 install lapis && luarocks --lua-version=5.1 install lsqlite3 && luarocks --lua-version=5.1 install etlua && \\
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+COPY . /app
+ENV LAPIS_ENVIRONMENT=production ALOHA_DB_PATH=/app/data/app.db
+EXPOSE 8080
+CMD ["lapis", "server", "production"]
+`,
+        "utf8"
+      );
+
+      writeFileSync(
+        join(bundleRoot, "README.md"),
+        `# ${siteName} (Exported from ALOHA Studio)\n\nRun anywhere without vendor lock-in:\n\n\`\`\`sh\ndocker build -t aloha-app .\ndocker run -p 8080:8080 -e ALOHA_SESSION_SECRET=$(openssl rand -hex 32) aloha-app\n\`\`\`\n`,
+        "utf8"
+      );
+
+      await execFileAsync("tar", ["-czf", outTar, "-C", stageDir, "aloha-app"], { timeout: 30_000 });
+      return readFileSync(outTar);
+    } finally {
+      rmSync(stageDir, { recursive: true, force: true });
+    }
+  }
+}

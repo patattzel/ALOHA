@@ -1,0 +1,399 @@
+import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type {
+  ActivityCard,
+  BudgetSummary,
+  CheckpointSummary,
+  SelectedElementContext,
+  SiteConfig
+} from "../../shared/types.js";
+import type { DataInspector } from "../data-inspector.js";
+import type { EventsDb } from "../db/events-db.js";
+import type { RuntimeBackend } from "../runtime/launcher.js";
+import type { LlmProxyServer } from "../security/llm-proxy.js";
+import { validateAppDirectory } from "../security/lua-gate.js";
+import type { SecretVault } from "../security/vault.js";
+import type { TimeMachine } from "../versioning/time-machine.js";
+import { buildCliInvocation, parseNdjsonAgentLine, resolveCliBinary } from "./cli-adapters.js";
+import { runDirectLlmAgent } from "./direct-llm-adapter.js";
+
+const MAX_AGENT_LOG_BYTES = 500 * 1024;
+
+export interface AgentRunInput {
+  prompt: string;
+  trigger: "user-prompt" | "self-heal" | "auto-review";
+  selectedElement?: SelectedElementContext | null;
+  modelOverride?: string;
+  subjectHint?: string;
+  simulateFailure?: boolean;
+}
+
+export interface AgentRunOutcome {
+  runId: string;
+  ok: boolean;
+  summary: string;
+  costUsd: number;
+  checkpoint?: CheckpointSummary;
+  errorMessage?: string;
+}
+
+export type OrchestratorBroadcaster = (event: Record<string, unknown>) => void;
+
+export class AgentOrchestrator {
+  private mutex: Promise<void> = Promise.resolve();
+  private activeRunId: string | null = null;
+  private onCheckpointCreated?: (checkpoint: CheckpointSummary) => void;
+
+  constructor(
+    private readonly deps: {
+      eventsDb: EventsDb;
+      vault: SecretVault;
+      llmProxy: LlmProxyServer;
+      timeMachine: TimeMachine;
+      dataInspector: DataInspector;
+      runtimeBackend: RuntimeBackend;
+      toolsDir: string;
+      getSiteConfig: () => SiteConfig;
+      saveSiteConfig: (cfg: SiteConfig) => void;
+      onReloadPreview: () => Promise<void>;
+      broadcast: OrchestratorBroadcaster;
+    }
+  ) {}
+
+  setPostCommitHook(hook: (checkpoint: CheckpointSummary) => void): void {
+    this.onCheckpointCreated = hook;
+  }
+
+  isBusy(): boolean {
+    return this.activeRunId !== null;
+  }
+
+  getActiveRunId(): string | null {
+    return this.activeRunId;
+  }
+
+  private appendCoordinationLog(line: string): void {
+    const logPath = join(this.deps.timeMachine.options.appRepoDir, ".aloha-agents.log");
+    try {
+      const entry = `[${new Date().toISOString()}] ${line.replace(/\r?\n/g, " ")}\n`;
+      appendFileSync(logPath, entry, "utf8");
+      const st = statSync(logPath);
+      if (st.size > MAX_AGENT_LOG_BYTES) {
+        const content = readFileSync(logPath, "utf8");
+        writeFileSync(logPath, content.slice(-Math.floor(MAX_AGENT_LOG_BYTES * 0.7)), "utf8");
+      }
+    } catch {
+      // ignore if repo not initialized yet
+    }
+  }
+
+  private emitCard(
+    runId: string,
+    kind: ActivityCard["kind"],
+    title: string,
+    detail?: string
+  ): ActivityCard {
+    const card = this.deps.eventsDb.addActivityCard({ runId, kind, title, detail });
+    this.deps.broadcast({ type: "card", card });
+    return card;
+  }
+
+  private emitBudget(config: SiteConfig): BudgetSummary {
+    const budget = this.deps.eventsDb.getBudgetSummary(config.dailyBudgetUsd);
+    this.deps.broadcast({ type: "budget", budget });
+    return budget;
+  }
+
+  private buildContextPrompt(input: AgentRunInput, config: SiteConfig): string {
+    const parts: string[] = [input.prompt];
+    if (input.selectedElement) {
+      parts.push(
+        `\nTarget element selected by user in preview:\n` +
+          `- Label: ${input.selectedElement.label}\n` +
+          `- Route: ${input.selectedElement.route}\n` +
+          `- CSS Selector: ${input.selectedElement.selector}\n` +
+          `- HTML snippet: ${input.selectedElement.htmlSnippet}`
+      );
+    }
+    const tables = this.deps.dataInspector.listTables();
+    if (tables.length > 0) {
+      const schemaSummary = tables
+        .map((t) => `${t.name}(${t.columns.map((c) => c.name).join(", ")}) [${t.rowCount} rows]`)
+        .join("; ");
+      parts.push(`\nExisting SQLite tables: ${schemaSummary}`);
+    }
+    parts.push(
+      `\nSite context: siteName="${config.siteName}", accessMode="${config.accessMode}", ` +
+        `safeMode=${config.safeMode}, mailEnabled=${config.mailEnabled}. Use aloha.* Lua modules and ALOHA UI Kit tokens.`
+    );
+    return parts.join("\n");
+  }
+
+  enqueueRun(input: AgentRunInput): Promise<AgentRunOutcome> {
+    const next = this.mutex.then(() => this.executeRun(input));
+    this.mutex = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
+  private async executeRun(input: AgentRunInput): Promise<AgentRunOutcome> {
+    const config = this.deps.getSiteConfig();
+    const { agentConfig } = config;
+    const chosenModel = input.modelOverride || agentConfig.builderModel;
+
+    const run = this.deps.eventsDb.createAgentRun({
+      adapter: agentConfig.adapter,
+      provider: agentConfig.provider,
+      model: chosenModel,
+      trigger: input.trigger
+    });
+    this.activeRunId = run.id;
+    this.deps.broadcast({
+      type: "run_start",
+      runId: run.id,
+      label: input.trigger === "self-heal" ? "Self-healing issue" : "Updating your app"
+    });
+
+    const budgetBefore = this.deps.eventsDb.getBudgetSummary(config.dailyBudgetUsd);
+    if (agentConfig.provider !== "ollama" && budgetBefore.todayUsd >= config.dailyBudgetUsd) {
+      const msg = `Daily AI budget cap (\$${config.dailyBudgetUsd.toFixed(2)}) reached.`;
+      this.deps.eventsDb.finishAgentRun(run.id, "blocked", 0);
+      this.emitCard(run.id, "error", "Daily AI budget cap reached", msg);
+      this.activeRunId = null;
+      this.deps.broadcast({ type: "run_end", runId: run.id, status: "blocked", costUsd: 0, summary: msg });
+      return { runId: run.id, ok: false, summary: msg, costUsd: 0, errorMessage: msg };
+    }
+
+    if (input.simulateFailure) {
+      const errMsg = "Simulated agent repair failure for circuit-breaker drill";
+      this.emitCard(run.id, "heal", "Investigating reported issue…", input.prompt.slice(0, 140));
+      this.emitCard(run.id, "error", "Automatic repair could not resolve issue", errMsg);
+      this.deps.eventsDb.finishAgentRun(run.id, "failed", 0);
+      this.activeRunId = null;
+      this.deps.broadcast({ type: "run_end", runId: run.id, status: "failed", costUsd: 0, summary: errMsg });
+      return { runId: run.id, ok: false, summary: errMsg, costUsd: 0, errorMessage: errMsg };
+    }
+
+    const proxyBaseUrl = this.deps.llmProxy.getBaseUrl();
+    const runToken = this.deps.llmProxy.mintRunToken({
+      runId: run.id,
+      provider: agentConfig.provider,
+      model: chosenModel,
+      dailyCapUsd: config.dailyBudgetUsd
+    });
+
+    this.appendCoordinationLog(`START run=${run.id} trigger=${input.trigger} adapter=${agentConfig.adapter}`);
+    this.emitCard(
+      run.id,
+      input.trigger === "self-heal" ? "heal" : input.trigger === "auto-review" ? "review" : "status",
+      input.trigger === "self-heal"
+        ? "Analyzing error and preparing fix"
+        : input.trigger === "auto-review"
+          ? "Running automatic security review"
+          : "Thinking through your changes",
+      `Using ${agentConfig.adapter} · ${chosenModel}`
+    );
+
+    let summaryText = "Applied your requested updates.";
+    let recordedCostUsd = 0;
+
+    try {
+      const fullPrompt = this.buildContextPrompt(input, config);
+      const repoDir = this.deps.timeMachine.options.appRepoDir;
+
+      if (agentConfig.adapter === "direct-llm") {
+        const res = await runDirectLlmAgent({
+          proxyBaseUrl,
+          runToken,
+          provider: agentConfig.provider,
+          model: chosenModel,
+          appRepoDir: repoDir,
+          prompt: fullPrompt,
+          onCard: (title, detail) => {
+            this.emitCard(run.id, "file", title, detail);
+          }
+        });
+        summaryText = res.summary;
+        recordedCostUsd = res.costUsd;
+        this.deps.eventsDb.appendAgentRunLog(run.id, res.rawLog);
+        this.deps.broadcast({ type: "cli", runId: run.id, line: res.summary, stream: "stdout" });
+      } else if (agentConfig.adapter === "acp") {
+        if (agentConfig.customCommand && config.safeMode) {
+          throw new Error("Custom ACP commands require Safe Mode to be turned off in Settings.");
+        }
+        const cliRes = resolveCliBinary("gemini", this.deps.toolsDir).path
+          ? resolveCliBinary("gemini", this.deps.toolsDir).path!
+          : resolveCliBinary("opencode", this.deps.toolsDir).path;
+        if (!cliRes && !agentConfig.customCommand) {
+          throw new Error("No ACP-compatible agent binary installed. Install one or switch to Direct LLM.");
+        }
+        const parts = agentConfig.customCommand
+          ? agentConfig.customCommand.trim().split(/\s+/)
+          : [cliRes!, "acp"];
+        const res = await this.deps.runtimeBackend.runAcpTask({
+          command: parts[0],
+          args: parts.slice(1),
+          cwd: repoDir,
+          prompt: fullPrompt,
+          env: {
+            PATH: `${this.deps.toolsDir}/bin:/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin`,
+            ANTHROPIC_BASE_URL: `${proxyBaseUrl}/anthropic`,
+            ANTHROPIC_API_KEY: runToken,
+            OPENAI_BASE_URL: `${proxyBaseUrl}/openai/v1`,
+            OPENAI_API_KEY: runToken,
+            GEMINI_API_BASE: `${proxyBaseUrl}/gemini`,
+            GOOGLE_GEMINI_BASE_URL: `${proxyBaseUrl}/gemini`,
+            GEMINI_API_KEY: runToken
+          }
+        });
+        this.deps.eventsDb.appendAgentRunLog(run.id, res.rawLog);
+        if (res.exitCode !== 0) {
+          throw new Error(`ACP agent exited with code ${res.exitCode}`);
+        }
+        if (res.assistantText.trim()) summaryText = res.assistantText.trim();
+      } else {
+        let binPath: string | null = null;
+        if (agentConfig.adapter === "custom") {
+          binPath = "custom";
+        } else {
+          binPath = resolveCliBinary(agentConfig.adapter, this.deps.toolsDir).path;
+        }
+        if (!binPath) {
+          throw new Error(
+            `${agentConfig.adapter} CLI is not installed yet. Install it in Share & AI or choose Direct LLM / OpenCode.`
+          );
+        }
+
+        const inv = buildCliInvocation({
+          adapter: agentConfig.adapter,
+          binaryPath: binPath,
+          prompt: fullPrompt,
+          model: chosenModel,
+          provider: agentConfig.provider,
+          customCommand: agentConfig.customCommand
+        });
+
+        const res = await this.deps.runtimeBackend.runShortTask(
+          {
+            command: inv.command,
+            args: inv.args,
+            cwd: repoDir,
+            timeoutMs: 180_000,
+            env: {
+              PATH: `${this.deps.toolsDir}/bin:/usr/local/bin:/usr/bin:/bin`,
+              ANTHROPIC_BASE_URL: `${proxyBaseUrl}/anthropic`,
+              ANTHROPIC_API_KEY: runToken,
+              OPENAI_BASE_URL: `${proxyBaseUrl}/openai/v1`,
+              OPENAI_API_KEY: runToken,
+              GEMINI_API_BASE: `${proxyBaseUrl}/gemini`,
+              GOOGLE_GEMINI_BASE_URL: `${proxyBaseUrl}/gemini`,
+              GEMINI_API_KEY: runToken
+            }
+          },
+          (chunk) => {
+            this.deps.eventsDb.appendAgentRunLog(run.id, chunk);
+            this.deps.broadcast({ type: "cli", runId: run.id, line: chunk, stream: "stdout" });
+            for (const line of chunk.split(/\r?\n/)) {
+              const parsed = parseNdjsonAgentLine(line);
+              if (parsed.cardTitle) {
+                this.emitCard(run.id, "file", parsed.cardTitle, parsed.cardDetail);
+              }
+              if (parsed.assistantText) summaryText = parsed.assistantText;
+              if (typeof parsed.costUsd === "number") recordedCostUsd = parsed.costUsd;
+            }
+          }
+        );
+
+        if (res.exitCode !== 0) {
+          throw new Error(`CLI agent exited with code ${res.exitCode}: ${res.stderr.slice(0, 240)}`);
+        }
+      }
+
+      // Run < 20 ms Pre-Serve Lua & Template Gate
+      const gate = await validateAppDirectory(repoDir, { safeMode: config.safeMode });
+      if (!gate.passed) {
+        const blockMsg = gate.blocks.map((b) => `${b.file}:${b.line ?? 1} ${b.message}`).join("; ");
+        await this.deps.timeMachine.discardUncommittedChanges();
+        throw new Error(`Pre-Serve Security Gate rejected output: ${blockMsg}`);
+      }
+      this.emitCard(
+        run.id,
+        "gate",
+        `Security & syntax gate passed (${gate.durationMs.toFixed(1)} ms)`,
+        gate.warnings.length > 0 ? `${gate.warnings.length} style hint(s)` : "Zero issues detected"
+      );
+
+      const subjectPrefix = input.trigger === "auto-review" ? "[auto-review] " : "";
+      const rawSubject = input.subjectHint || input.prompt.split(/\r?\n/)[0].slice(0, 72) || "Update app";
+      const checkpoint = await this.deps.timeMachine.createCheckpoint({
+        subject: `${subjectPrefix}${rawSubject}`,
+        agent: agentConfig.adapter,
+        model: chosenModel,
+        trigger: input.trigger,
+        costUsd: recordedCostUsd,
+        safeMode: config.safeMode,
+        publishMode: config.publishMode
+      });
+
+      if (recordedCostUsd > 0) {
+        this.deps.eventsDb.recordUsage(run.id, agentConfig.provider, chosenModel, recordedCostUsd);
+      }
+      this.deps.eventsDb.finishAgentRun(run.id, "completed", recordedCostUsd);
+
+      const updatedConfig = this.deps.getSiteConfig();
+      if (updatedConfig.publishMode === "turbo") {
+        updatedConfig.publishedCommitSha = checkpoint.sha;
+        updatedConfig.lastGoodCommitSha = checkpoint.sha;
+        this.deps.saveSiteConfig(updatedConfig);
+        this.deps.broadcast({ type: "config", config: updatedConfig });
+      }
+
+      await this.deps.onReloadPreview();
+      this.emitCard(run.id, "checkpoint", `Saved version ${checkpoint.shortSha}`, checkpoint.subject);
+      this.deps.broadcast({ type: "checkpoint", checkpoint });
+      this.deps.broadcast({ type: "preview_reload" });
+      this.emitBudget(updatedConfig);
+      this.appendCoordinationLog(`END run=${run.id} commit=${checkpoint.shortSha} ok=true`);
+
+      this.activeRunId = null;
+      this.deps.broadcast({
+        type: "run_end",
+        runId: run.id,
+        status: "completed",
+        costUsd: recordedCostUsd,
+        summary: summaryText
+      });
+
+      if (this.onCheckpointCreated && !checkpoint.subject.startsWith("[auto-review]") && input.trigger !== "auto-review") {
+        this.onCheckpointCreated(checkpoint);
+      }
+
+      return {
+        runId: run.id,
+        ok: true,
+        summary: summaryText,
+        costUsd: recordedCostUsd,
+        checkpoint
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      await this.deps.timeMachine.discardUncommittedChanges().catch(() => undefined);
+      this.deps.eventsDb.finishAgentRun(run.id, "failed", recordedCostUsd);
+      this.emitCard(run.id, "error", "Agent run did not complete", msg);
+      this.appendCoordinationLog(`FAIL run=${run.id} error=${msg.slice(0, 140)}`);
+      this.activeRunId = null;
+      this.deps.broadcast({ type: "run_end", runId: run.id, status: "failed", costUsd: recordedCostUsd, summary: msg });
+      return {
+        runId: run.id,
+        ok: false,
+        summary: msg,
+        costUsd: recordedCostUsd,
+        errorMessage: msg
+      };
+    } finally {
+      this.deps.llmProxy.revokeRunToken(runToken);
+    }
+  }
+}
