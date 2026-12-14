@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.0] - 2026-12-14
+
+- **WordPress-Style Single-URL Architecture:** One Cloudron URL serves your live ALOHA website at `/` and the Cloudron-OIDC-protected ALOHA Studio Console at `/_studio` — no second `LIVE_DOMAIN` required.
+- **Kernbox Persistent Background Linux CLI Workbench:** Replaced the web-chat sidebar with a persistent multi-tab `@xterm/xterm` Linux terminal running in the isolated `aloha-agent` (UID `2001`) sandbox. Background shells survive page reloads and tab switches with full scrollback replay, and persistent `~/.local/bin` + `NPM_CONFIG_PREFIX` let you install any CLI (`agy`, `claude`, `codex`, `gemini`, `opencode`, etc.).
+- **Zero-Friction Autonomous CLI Launch & Auto-Configured `agy`:** Pre-seeds `~/.gemini/antigravity-cli/settings.json` (`"agentMode": "accept-edits"`) inside `aloha-agent` and launches Quick Action CLIs in sandbox-autonomous mode (`agy --dangerously-skip-permissions`, `claude --dangerously-skip-permissions`, `codex --full-auto`, `gemini --yolo`) so you aren't interrupted by constant confirmation prompts.
+- **Drag & Drop / Paste Images & Click-to-Reference → Terminal:** Drop or paste screenshots directly onto the terminal (saved to `.aloha-context/uploads/` and injected as `@path`), or click **Pick Element** on the Live Preview to inject structured element references straight into the active shell. Live Preview reloads automatically whenever any CLI edits app files.
+- **Self-Healing & Guard Activity Log Drawer:** Dedicated live log drawer (accessible from the topbar Health Pill and the Workbench bar) showing runtime errors, syntax gate checks, auto-rollbacks, live runner output, and 1-click **Fix in Shell** prompts.
+- **Skills Manager & Calm Quick Start Guide Drawers:** Create, edit, and delete `.agents/skills/<slug>/SKILL.md` and `AGENTS.md` with 1-click ALOHA starter templates, plus a non-blocking Quick Start Guide.
+- **Streamlined `Site & Access` Tab:** Removed cluttered API-key, adapter, model-tier, and budget-cap forms in favor of a calm, focused settings page (Access Control, Publishing Mode, Lua Safe Mode, Cloudron Mail, App Secrets Vault, and Standalone `.tar.gz` Export).
+
 ## [0.2.1] - 2026-12-14
 
 - **Full Interactive `xterm.js` TUI Terminal:** Upgraded the Kernbox CLI Terminal modal from a plain `<pre>` buffer to a real `@xterm/xterm` + `@xterm/addon-fit` VT100/256-color terminal with direct keyboard input (`↑`/`↓`/`←`/`→`, `Enter`, `Space`, `Tab`, `Esc`, `Ctrl+C`), automatic PTY resize, and a quick-key navigation bar so full-screen CLI TUIs (`agy`, `claude`, `codex`, `gemini`, `opencode`) work seamlessly.

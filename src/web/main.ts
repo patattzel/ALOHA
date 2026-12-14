@@ -4,8 +4,10 @@ import {
   studioApi,
   type AppFileEntry,
   type AuthErrorDetails,
+  type SkillSummary,
   type StudioWsConnectionState,
-  type StudioWsEvent
+  type StudioWsEvent,
+  type TerminalSessionSummary
 } from "./api.js";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
@@ -235,7 +237,24 @@ interface StudioState {
   draftSecretValue: string;
   installingCliId: string | null;
 
-  // Antigravity CLI (Stage 1) & Kernbox Web-Terminal (Stage 2)
+  // Kernbox Persistent Terminal Workbench (v0.3.0)
+  wbSessions: TerminalSessionSummary[];
+  wbActiveSessionId: string;
+  wbAttachedUrl: string | null;
+  wbUploadingImage: boolean;
+
+  // Skills & Guide Drawers
+  skillsDrawerOpen: boolean;
+  skillsList: SkillSummary[];
+  skillsHasAgentsMd: boolean;
+  activeSkillSlug: string;
+  activeSkillContent: string;
+  skillsLoading: boolean;
+  skillsSaving: boolean;
+  guideDrawerOpen: boolean;
+  healDrawerOpen: boolean;
+
+  // Antigravity CLI & Legacy Modal Terminal
   agyStatus: AgyStatusInfo | null;
   agyStatusLoading: boolean;
   agyLoginSessionId: string | null;
@@ -328,6 +347,21 @@ const state: StudioState = {
   draftSecretName: "",
   draftSecretValue: "",
   installingCliId: null,
+
+  wbSessions: [{ id: "main", title: "Shell 1", preset: "shell", running: false, createdAt: "" }],
+  wbActiveSessionId: "main",
+  wbAttachedUrl: null,
+  wbUploadingImage: false,
+
+  skillsDrawerOpen: false,
+  skillsList: [],
+  skillsHasAgentsMd: false,
+  activeSkillSlug: "__agents__",
+  activeSkillContent: "",
+  skillsLoading: false,
+  skillsSaving: false,
+  guideDrawerOpen: false,
+  healDrawerOpen: false,
 
   agyStatus: null,
   agyStatusLoading: false,
@@ -497,11 +531,19 @@ window.addEventListener("message", (event: MessageEvent) => {
       renderMobilePaneSwitch();
     }
     renderPreviewToolbar();
-    renderComposerSelectionChip();
-    addToast(`Selected "${selected.label}"`, "info");
 
-    const input = document.getElementById("chat-input") as HTMLTextAreaElement | null;
-    input?.focus();
+    const refParts = [
+      `Element: "${selected.label}"`,
+      `selector="${selected.selector}"`,
+      `route="${selected.route}"`
+    ];
+    if (selected.textSnippet) {
+      refParts.push(`text="${selected.textSnippet.replace(/\s+/g, " ").slice(0, 90)}"`);
+    }
+    const refText = `[${refParts.join(" ")}] `;
+    sendWorkbenchInput(refText);
+    wbXterm?.focus();
+    addToast(`Referenced "${selected.label}" in terminal`, "success");
     return;
   }
 
@@ -536,14 +578,6 @@ async function loadBootstrap(): Promise<void> {
     const payload = await studioApi.bootstrap();
     applyBootstrapPayload(payload);
     state.phase = "ready";
-    if (!payload.config.onboarded && state.modal.kind === "none") {
-      state.obSiteName = payload.config.siteName || "My ALOHA Site";
-      state.obAdapter = payload.config.agentConfig.adapter;
-      state.obProvider = payload.config.agentConfig.provider;
-      state.obAccessMode = payload.config.accessMode;
-      state.obMailEnabled = payload.config.mailEnabled;
-      state.modal = { kind: "onboarding", step: 1 };
-    }
     renderRoot();
     connectWebSocket();
   } catch (err) {
@@ -574,6 +608,9 @@ function connectWebSocket(): void {
         dot.className = `ws-dot is-${connState}`;
         dot.title = `Realtime connection: ${connState}`;
       }
+      if (connState === "open" && state.activeTab === "design") {
+        attachWorkbenchSession(state.wbActiveSessionId);
+      }
     });
   }
   wsClient.connect();
@@ -598,14 +635,29 @@ function handleWsEvent(event: StudioWsEvent): void {
       applyBootstrapPayload(event.bootstrap);
       renderRoot();
       break;
-    case "health":
+    case "health": {
+      const prevState = b.health.state;
       b.health = event.health;
       renderTopbar();
+      if (state.healDrawerOpen) renderSideDrawer();
+      if (
+        prevState !== event.health.state &&
+        (event.health.state === "healing" || event.health.state === "rolled_back" || event.health.state === "error")
+      ) {
+        addToast(
+          event.health.state === "healing"
+            ? "Self-healing triggered — click the Health pill to watch live logs."
+            : event.health.state === "rolled_back"
+              ? "Auto-rollback triggered to keep your live site healthy."
+              : "Runtime issue detected — open Self-Healing Log for details.",
+          event.health.state === "healing" ? "warning" : "danger"
+        );
+      }
       break;
+    }
     case "budget":
       b.budget = event.budget;
       renderTopbar();
-      if (state.activeTab === "settings") renderMainBody();
       break;
     case "config":
       b.config = event.config;
@@ -622,7 +674,7 @@ function handleWsEvent(event: StudioWsEvent): void {
       break;
     case "card":
       b.cards = upsertById(b.cards, event.card);
-      if (state.activeTab === "design") renderChatFeed();
+      if (state.healDrawerOpen) renderSideDrawer();
       if (state.expertOpen && state.expertTab === "logs") renderExpertBody();
       break;
     case "chat":
@@ -631,7 +683,6 @@ function handleWsEvent(event: StudioWsEvent): void {
         state.chatPending = false;
         state.activeRunId = null;
       }
-      if (state.activeTab === "design") renderChatFeed();
       break;
     case "checkpoint": {
       const exists = b.checkpoints.some((c) => c.sha === event.checkpoint.sha);
@@ -654,12 +705,18 @@ function handleWsEvent(event: StudioWsEvent): void {
           streamEl.scrollTop = streamEl.scrollHeight;
         }
       }
+      if (state.healDrawerOpen) {
+        const healStream = document.getElementById("heal-cli-stream");
+        if (healStream) {
+          healStream.textContent = state.cliLogs.slice(-120).join("\n");
+          healStream.scrollTop = healStream.scrollHeight;
+        }
+      }
       break;
     }
     case "run_start":
       state.activeRunId = event.runId || "active";
       state.chatPending = true;
-      if (state.activeTab === "design") renderChatFeed();
       break;
     case "run_end":
       state.activeRunId = null;
@@ -668,7 +725,6 @@ function handleWsEvent(event: StudioWsEvent): void {
         state.mobilePreviewUnread = true;
         renderMobilePaneSwitch();
       }
-      if (state.activeTab === "design") renderChatFeed();
       break;
     case "preview_reload":
       if (event.route) state.previewRoute = event.route;
@@ -685,6 +741,7 @@ function handleWsEvent(event: StudioWsEvent): void {
       } else {
         state.errorEvents.unshift(event.event);
       }
+      if (state.healDrawerOpen) renderSideDrawer();
       if (state.expertOpen && state.expertTab === "logs") renderExpertBody();
       break;
     }
@@ -694,6 +751,30 @@ function handleWsEvent(event: StudioWsEvent): void {
         renderMainBody();
       }
       break;
+    case "terminal:attached": {
+      state.wbActiveSessionId = event.sessionId;
+      state.wbAttachedUrl = event.url;
+      if (event.sessions.length > 0) {
+        state.wbSessions = event.sessions;
+      }
+      if (wbXterm) {
+        wbXterm.reset();
+        if (event.scrollback) {
+          wbXterm.write(event.scrollback);
+        }
+        wbXterm.focus();
+      }
+      renderWorkbenchTabs();
+      renderWorkbenchUrlBanner();
+      break;
+    }
+    case "terminal:list": {
+      if (event.sessions.length > 0) {
+        state.wbSessions = event.sessions;
+      }
+      renderWorkbenchTabs();
+      break;
+    }
     case "terminal:started":
       state.terminalRunning = true;
       state.terminalLabel = event.label || event.preset;
@@ -702,7 +783,11 @@ function handleWsEvent(event: StudioWsEvent): void {
       if (activeXterm) activeXterm.focus();
       break;
     case "terminal:data": {
-      if (activeXterm) {
+      if (event.sessionId) {
+        if (event.sessionId === state.wbActiveSessionId && wbXterm) {
+          wbXterm.write(event.data);
+        }
+      } else if (activeXterm) {
         activeXterm.write(event.data);
       } else {
         state.terminalOutput = (state.terminalOutput + event.data).slice(-48_000);
@@ -710,25 +795,191 @@ function handleWsEvent(event: StudioWsEvent): void {
       break;
     }
     case "terminal:url":
-      state.terminalUrl = event.url;
-      updateTerminalChromeInPlace();
+      if (event.sessionId) {
+        if (event.sessionId === state.wbActiveSessionId) {
+          state.wbAttachedUrl = event.url;
+          renderWorkbenchUrlBanner();
+        }
+      } else {
+        state.terminalUrl = event.url;
+        updateTerminalChromeInPlace();
+      }
       break;
     case "terminal:exit":
-      state.terminalRunning = false;
-      if (activeXterm) {
-        activeXterm.writeln(`\r\n\x1b[90m[Process exited with code ${event.exitCode}]\x1b[0m`);
+      if (event.sessionId) {
+        state.wbSessions = state.wbSessions.map((s) =>
+          s.id === event.sessionId ? { ...s, running: false } : s
+        );
+        if (event.sessionId === state.wbActiveSessionId && wbXterm) {
+          wbXterm.writeln(`\r\n\x1b[90m[Shell exited with code ${event.exitCode}. Click Restart or press Enter.]\x1b[0m`);
+        }
+        renderWorkbenchTabs();
+      } else {
+        state.terminalRunning = false;
+        if (activeXterm) {
+          activeXterm.writeln(`\r\n\x1b[90m[Process exited with code ${event.exitCode}]\x1b[0m`);
+        }
+        updateTerminalChromeInPlace();
+        void refreshAgyStatus();
       }
-      updateTerminalChromeInPlace();
-      void refreshAgyStatus();
       break;
     case "terminal:error":
-      state.terminalRunning = false;
-      state.terminalError = event.error;
-      if (activeXterm) {
-        activeXterm.writeln(`\r\n\x1b[31m[Error] ${event.error}\x1b[0m`);
+      if (event.sessionId) {
+        if (event.sessionId === state.wbActiveSessionId && wbXterm) {
+          wbXterm.writeln(`\r\n\x1b[31m[Error] ${event.error}\x1b[0m`);
+        }
+      } else {
+        state.terminalRunning = false;
+        state.terminalError = event.error;
+        if (activeXterm) {
+          activeXterm.writeln(`\r\n\x1b[31m[Error] ${event.error}\x1b[0m`);
+        }
+        updateTerminalChromeInPlace();
       }
-      updateTerminalChromeInPlace();
       break;
+  }
+}
+
+let wbXterm: XTerm | null = null;
+let wbFitAddon: FitAddon | null = null;
+let wbResizeObserver: ResizeObserver | null = null;
+
+function disposeWorkbenchXterm(): void {
+  if (wbResizeObserver) {
+    wbResizeObserver.disconnect();
+    wbResizeObserver = null;
+  }
+  if (wbXterm) {
+    wbXterm.dispose();
+    wbXterm = null;
+  }
+  wbFitAddon = null;
+}
+
+function attachWorkbenchSession(sessionId: string, label?: string): void {
+  state.wbActiveSessionId = sessionId;
+  const cols = wbXterm?.cols || 84;
+  const rows = wbXterm?.rows || 28;
+  wsClient?.send({
+    type: "terminal:attach",
+    sessionId,
+    ...(label ? { label } : {}),
+    cols,
+    rows
+  });
+}
+
+function sendWorkbenchInput(data: string): void {
+  if (!data) return;
+  wsClient?.send({
+    type: "terminal:input",
+    sessionId: state.wbActiveSessionId,
+    data
+  });
+}
+
+function mountWorkbenchTerminal(): void {
+  const container = document.getElementById("workbench-xterm");
+  if (!container) return;
+  if (wbXterm && container.querySelector(".xterm")) {
+    try {
+      wbFitAddon?.fit();
+    } catch {
+      // ignore transient resize error
+    }
+    return;
+  }
+  disposeWorkbenchXterm();
+  container.innerHTML = "";
+  const term = new XTerm({
+    cursorBlink: true,
+    fontSize: 12.5,
+    lineHeight: 1.35,
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+    scrollback: 6000,
+    theme: {
+      background: "#151412",
+      foreground: "#ece8e0",
+      cursor: "#2dd4bf",
+      selectionBackground: "rgba(45, 212, 191, 0.25)",
+      black: "#1c1917",
+      red: "#f87171",
+      green: "#34d399",
+      yellow: "#fbbf24",
+      blue: "#60a5fa",
+      magenta: "#c084fc",
+      cyan: "#2dd4bf",
+      white: "#f5f2ec"
+    }
+  });
+  const fitAddon = new FitAddon();
+  term.loadAddon(fitAddon);
+  term.open(container);
+  try {
+    fitAddon.fit();
+  } catch {
+    // ignore before layout settles
+  }
+
+  term.onData((data) => {
+    sendWorkbenchInput(data);
+  });
+
+  const ro = new ResizeObserver(() => {
+    if (!wbFitAddon || !wbXterm) return;
+    try {
+      wbFitAddon.fit();
+      wsClient?.send({
+        type: "terminal:resize",
+        sessionId: state.wbActiveSessionId,
+        cols: wbXterm.cols,
+        rows: wbXterm.rows
+      });
+    } catch {
+      // ignore
+    }
+  });
+  ro.observe(container);
+
+  wbXterm = term;
+  wbFitAddon = fitAddon;
+  wbResizeObserver = ro;
+
+  if (state.wsState === "open") {
+    attachWorkbenchSession(state.wbActiveSessionId);
+  }
+}
+
+async function uploadAndInjectImage(file: File): Promise<void> {
+  if (!file.type.startsWith("image/")) {
+    addToast("Only image files (PNG, JPEG, WebP, GIF) can be dropped here.", "warning");
+    return;
+  }
+  if (file.size > 8 * 1024 * 1024) {
+    addToast("Image exceeds 8 MB limit.", "warning");
+    return;
+  }
+  state.wbUploadingImage = true;
+  try {
+    const dataUrl = await new Promise<string>((resolvePromise, rejectPromise) => {
+      const reader = new FileReader();
+      reader.onload = () => resolvePromise(String(reader.result || ""));
+      reader.onerror = () => rejectPromise(new Error("Failed to read image file."));
+      reader.readAsDataURL(file);
+    });
+    const base64 = dataUrl.includes(",") ? dataUrl.slice(dataUrl.indexOf(",") + 1) : dataUrl;
+    const res = await studioApi.uploadWorkspaceImage({
+      filename: file.name || "pasted-image.png",
+      mimeType: file.type || "image/png",
+      dataBase64: base64
+    });
+    sendWorkbenchInput(`@${res.relativePath} `);
+    wbXterm?.focus();
+    addToast(`Uploaded & inserted @${res.relativePath}`, "success");
+  } catch (err) {
+    addToast(err instanceof Error ? err.message : "Image upload failed.", "danger");
+  } finally {
+    state.wbUploadingImage = false;
   }
 }
 
@@ -895,7 +1146,7 @@ function renderRoot(): void {
 
   renderTopbar();
   renderMainBody();
-  renderAppearanceDrawer();
+  renderSideDrawer();
   renderExpertDrawer();
   renderModal();
   renderToasts();
@@ -1002,9 +1253,10 @@ function renderTopbar(): void {
   const b = state.bootstrap;
   if (!root || !b) return;
 
-  const { config, health, budget } = b;
-  const liveHref = safeUrl(config.liveOriginUrl || b.liveUrl, "/");
-  const liveLabel = liveHref.replace(/^https?:\/\//, "").replace(/\/$/, "") || "live";
+  const { config, health } = b;
+  const rawLiveHref = safeUrl(config.liveOriginUrl || b.liveUrl, "/");
+  const liveHref = rawLiveHref.includes("?") ? `${rawLiveHref}&__aloha_live=1` : `${rawLiveHref}?__aloha_live=1`;
+  const liveLabel = rawLiveHref.replace(/^https?:\/\//, "").replace(/\/$/, "") || "live";
   const pendingCount = health.pendingPublishCount ?? 0;
   const isSafePublish = config.publishMode === "safe";
 
@@ -1033,17 +1285,15 @@ function renderTopbar(): void {
         </div>
         <div class="site-subline">
           <span id="ws-status-dot" class="ws-dot is-${escapeHtml(state.wsState)}" title="Realtime connection: ${escapeHtml(state.wsState)}"></span>
-          <span>${escapeHtml(config.agentConfig.adapter)} · ${escapeHtml(config.agentConfig.builderModel)}</span>
-          <span>·</span>
-          <span class="tabular">Today ${escapeHtml(formatUsd(budget.todayUsd))} / ${escapeHtml(formatUsd(budget.dailyCapUsd))}</span>
+          <span>ALOHA Live · Single-URL · Zero-Build</span>
         </div>
       </div>
     </div>
 
     <nav class="primary-nav" role="tablist" aria-label="Studio Sections">
       <button class="nav-tab ${state.activeTab === "design" ? "is-active" : ""}" data-nav-tab="design" role="tab" aria-selected="${state.activeTab === "design"}">
-        ${icon("sparkles", 14)}
-        <span>Design</span>
+        ${icon("terminal", 14)}
+        <span>Workspace</span>
       </button>
       <button class="nav-tab ${state.activeTab === "data" ? "is-active" : ""}" data-nav-tab="data" role="tab" aria-selected="${state.activeTab === "data"}">
         ${icon("table", 14)}
@@ -1054,8 +1304,8 @@ function renderTopbar(): void {
         <span>History</span>
       </button>
       <button class="nav-tab ${state.activeTab === "settings" ? "is-active" : ""}" data-nav-tab="settings" role="tab" aria-selected="${state.activeTab === "settings"}">
-        ${icon("share", 14)}
-        <span>AI &amp; Share</span>
+        ${icon("shield", 14)}
+        <span>Site &amp; Access</span>
       </button>
     </nav>
 
@@ -1089,12 +1339,7 @@ function renderTopbar(): void {
       `
       }
 
-      <button id="btn-cli-terminal-top" class="btn" title="Open Kernbox CLI Terminal (agy, claude, codex, gemini, opencode)">
-        ${icon("terminal", 14)}
-        <span class="btn-label-desktop">CLI</span>
-      </button>
-
-      <button id="btn-expert-toggle" class="btn ${state.expertOpen ? "is-active" : ""}" title="Expert Mode: code editor, diffs & CLI stream">
+      <button id="btn-expert-toggle" class="btn ${state.expertOpen ? "is-active" : ""}" title="Code Editor, Git Diffs & Logs">
         ${icon("code", 14)}
         <span class="btn-label-desktop">Code</span>
       </button>
@@ -1113,9 +1358,6 @@ function renderTopbar(): void {
   });
 
   document.getElementById("btn-studio-theme")?.addEventListener("click", toggleStudioTheme);
-  document.getElementById("btn-cli-terminal-top")?.addEventListener("click", () => {
-    openCliTerminal("agy-login");
-  });
 
   document.getElementById("btn-health-pill")?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -1128,17 +1370,21 @@ function renderTopbar(): void {
     renderTopbar();
   });
 
+  document.getElementById("btn-health-open-log")?.addEventListener("click", () => {
+    state.healthPopoverOpen = false;
+    openSideDrawer("heal");
+    renderTopbar();
+  });
+
   document.getElementById("btn-health-fix-chat")?.addEventListener("click", () => {
     state.healthPopoverOpen = false;
     switchPrimaryTab("design");
     const tripped = health.circuitTrippedFingerprints.join(", ");
-    const input = document.getElementById("chat-input") as HTMLTextAreaElement | null;
-    if (input) {
-      input.value = tripped
-        ? `Please investigate the issue that caused an automatic rollback (${tripped}) and fix it safely.`
-        : "Please check the latest error and help fix it safely.";
-      input.focus();
-    }
+    const prompt = tripped
+      ? `Please investigate the issue that caused an automatic rollback (${tripped}) and fix it safely. `
+      : "Please inspect the latest runtime error in the app and fix it safely. ";
+    sendWorkbenchInput(prompt);
+    wbXterm?.focus();
     renderTopbar();
   });
 
@@ -1180,8 +1426,13 @@ function renderTopbar(): void {
 
 function renderHealthPopoverHtml(health: HealthStatus): string {
   const tripped = health.circuitTrippedFingerprints ?? [];
+  const healCards = (state.bootstrap?.cards ?? [])
+    .filter((c) => c.kind === "heal" || c.kind === "rollback" || c.kind === "error" || c.kind === "gate")
+    .slice(-3)
+    .reverse();
+
   return `
-    <div class="health-popover" role="dialog" aria-label="Site Health Details">
+    <div class="health-popover" role="dialog" aria-label="Site Health & Self-Healing">
       <div class="health-popover-head">
         <div class="health-popover-title">
           <span class="health-dot is-${escapeHtml(health.state)}"></span>
@@ -1203,29 +1454,45 @@ function renderHealthPopoverHtml(health: HealthStatus): string {
         </div>
       </div>
       ${
-        health.lastReviewSummary
-          ? `<div style="font-size:12px;padding:8px 10px;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);">
-              <strong>Security check:</strong> ${escapeHtml(health.lastReviewSummary)}
-            </div>`
-          : ""
-      }
-      ${
-        tripped.length > 0 || health.state === "rolled_back" || health.state === "error"
+        healCards.length > 0
           ? `
-        <div style="display:flex;flex-direction:column;gap:8px;padding-top:4px;">
-          ${
-            tripped.length > 0
-              ? `<div style="font-size:11.5px;color:var(--danger);">Circuit breaker paused auto-heal for: <code class="mono">${escapeHtml(tripped.join(", "))}</code></div>`
-              : ""
-          }
-          <button id="btn-health-fix-chat" class="btn btn-primary btn-sm">
-            ${icon("sparkles", 13)}
-            Fix together in chat
-          </button>
+        <div style="display:flex;flex-direction:column;gap:5px;">
+          <div style="font-size:11px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;letter-spacing:0.04em;">Recent Guard &amp; Heal Activity</div>
+          ${healCards
+            .map(
+              (c) => `
+            <div style="font-size:11.5px;padding:6px 8px;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);display:flex;justify-content:space-between;gap:8px;">
+              <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(c.title)}</span>
+              <span class="tabular" style="color:var(--ink-muted);flex-shrink:0;">${escapeHtml(formatTimeShort(c.timestamp))}</span>
+            </div>
+          `
+            )
+            .join("")}
         </div>
       `
           : ""
       }
+      ${
+        tripped.length > 0
+          ? `<div style="font-size:11.5px;color:var(--danger);">Circuit breaker paused auto-heal for: <code class="mono">${escapeHtml(tripped.join(", "))}</code></div>`
+          : ""
+      }
+      <div style="display:flex;gap:6px;padding-top:4px;">
+        <button id="btn-health-open-log" class="btn btn-primary btn-sm" style="flex:1;">
+          ${icon("heart-pulse", 13)}
+          <span>Self-Healing Log</span>
+        </button>
+        ${
+          tripped.length > 0 || health.state === "rolled_back" || health.state === "error"
+            ? `
+          <button id="btn-health-fix-chat" class="btn btn-sm">
+            ${icon("terminal", 13)}
+            <span>Fix in Shell</span>
+          </button>
+        `
+            : ""
+        }
+      </div>
     </div>
   `;
 }
@@ -1240,17 +1507,15 @@ function toggleStudioTheme(): void {
 
 function switchPrimaryTab(tab: PrimaryTab): void {
   if (state.activeTab === tab) return;
-  state.activeTab = tab;
-  if (tab !== "design") {
+  if (state.activeTab === "design" && tab !== "design") {
+    disposeWorkbenchXterm();
     lastPreviewIframeSrc = "";
   }
+  state.activeTab = tab;
   renderTopbar();
   renderMainBody();
   if (tab === "data" && !state.dataLoading) {
     void refreshDataTab();
-  }
-  if (tab === "settings") {
-    void refreshAgyStatus();
   }
 }
 
@@ -1271,34 +1536,181 @@ function renderMainBody(): void {
   }
 }
 
-// ==================== TAB 1: DESIGN (CHAT + LIVE PREVIEW) ====================
+// ==================== TAB 1: WORKSPACE (KERNBOX TERMINAL + LIVE PREVIEW) ====================
+
+const WORKBENCH_CLI_LAUNCHERS: Array<{ id: string; label: string; title: string; cmd: string }> = [
+  {
+    id: "agy",
+    label: "agy",
+    title: "Launch Google Antigravity CLI (auto-installs & auto-approves edits inside sandbox)",
+    cmd: 'command -v agy >/dev/null 2>&1 || curl -fsSL https://antigravity.google/cli/install.sh | bash; agy --dangerously-skip-permissions\n'
+  },
+  {
+    id: "claude",
+    label: "claude",
+    title: "Launch Claude Code CLI (auto-installs if missing, autonomous sandbox mode)",
+    cmd: 'command -v claude >/dev/null 2>&1 || npm install -g @anthropic-ai/claude-code; claude --dangerously-skip-permissions\n'
+  },
+  {
+    id: "codex",
+    label: "codex",
+    title: "Launch OpenAI Codex CLI (auto-installs if missing, full-auto mode)",
+    cmd: 'command -v codex >/dev/null 2>&1 || npm install -g @openai/codex; codex --full-auto\n'
+  },
+  {
+    id: "gemini",
+    label: "gemini",
+    title: "Launch Google Gemini CLI (auto-installs if missing, yolo sandbox mode)",
+    cmd: 'command -v gemini >/dev/null 2>&1 || npm install -g @google/gemini-cli; gemini --yolo\n'
+  },
+  {
+    id: "opencode",
+    label: "opencode",
+    title: "Launch OpenCode CLI (auto-installs if missing)",
+    cmd: 'command -v opencode >/dev/null 2>&1 || npm install -g opencode-ai; opencode\n'
+  }
+];
+
+function renderWorkbenchTabs(): void {
+  const slot = document.getElementById("wb-tabs-slot");
+  if (!slot) return;
+
+  const sessions =
+    state.wbSessions.length > 0
+      ? state.wbSessions
+      : [{ id: "main", title: "Shell 1", preset: "shell", running: false, createdAt: "" }];
+
+  slot.innerHTML = `
+    <div class="workbench-tab-list">
+      ${sessions
+        .map(
+          (s) => `
+        <button type="button" class="wb-tab ${s.id === state.wbActiveSessionId ? "is-active" : ""}" data-wb-session="${escapeHtml(s.id)}">
+          <span class="wb-tab-dot ${s.running ? "" : "is-stopped"}"></span>
+          <span>${escapeHtml(s.title)}</span>
+          ${
+            sessions.length > 1 && s.id !== "main"
+              ? `<span class="wb-tab-close" data-wb-close="${escapeHtml(s.id)}" title="Close shell">&times;</span>`
+              : ""
+          }
+        </button>
+      `
+        )
+        .join("")}
+      <button id="btn-wb-new-tab" type="button" class="wb-icon-btn" title="New background shell tab">+</button>
+    </div>
+    <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+      <button id="btn-wb-skills" type="button" class="wb-icon-btn ${state.skillsDrawerOpen ? "is-active" : ""}" title="Manage AGENTS.md & .agents/skills">
+        ${icon("sparkles", 12)}
+        <span>Skills</span>
+      </button>
+      <button id="btn-wb-heal" type="button" class="wb-icon-btn ${state.healDrawerOpen ? "is-active" : ""}" title="Self-Healing & Guard Activity Log">
+        ${icon("heart-pulse", 12)}
+        <span>Heal Log</span>
+      </button>
+      <button id="btn-wb-guide" type="button" class="wb-icon-btn ${state.guideDrawerOpen ? "is-active" : ""}" title="Quick Start Guide">
+        ${icon("file", 12)}
+        <span>Guide</span>
+      </button>
+    </div>
+  `;
+
+  slot.querySelectorAll<HTMLButtonElement>("[data-wb-session]").forEach((btn) => {
+    btn.addEventListener("click", (e) => {
+      const target = e.target as HTMLElement;
+      const closeId = target.dataset.wbClose;
+      if (closeId) {
+        e.stopPropagation();
+        wsClient?.send({ type: "terminal:kill", sessionId: closeId });
+        if (state.wbActiveSessionId === closeId) {
+          attachWorkbenchSession("main");
+        }
+        return;
+      }
+      const sid = btn.dataset.wbSession;
+      if (sid && sid !== state.wbActiveSessionId) {
+        attachWorkbenchSession(sid);
+      }
+    });
+  });
+
+  document.getElementById("btn-wb-new-tab")?.addEventListener("click", () => {
+    const nextNum = sessions.length + 1;
+    const newId = `shell-${Date.now().toString(36).slice(-4)}`;
+    attachWorkbenchSession(newId, `Shell ${nextNum}`);
+  });
+
+  document.getElementById("btn-wb-skills")?.addEventListener("click", () => {
+    openSideDrawer(state.skillsDrawerOpen ? null : "skills");
+  });
+
+  document.getElementById("btn-wb-heal")?.addEventListener("click", () => {
+    openSideDrawer(state.healDrawerOpen ? null : "heal");
+  });
+
+  document.getElementById("btn-wb-guide")?.addEventListener("click", () => {
+    openSideDrawer(state.guideDrawerOpen ? null : "guide");
+  });
+}
+
+function renderWorkbenchUrlBanner(): void {
+  const slot = document.getElementById("wb-url-slot");
+  if (!slot) return;
+  const safeDetected = state.wbAttachedUrl ? safeUrl(state.wbAttachedUrl, "") : "";
+  slot.innerHTML = safeDetected
+    ? `
+      <div class="workbench-url-banner">
+        <span>Sign-in URL detected in terminal</span>
+        <a href="${escapeHtml(safeDetected)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+          ${icon("external-link", 12)}
+          <span>Open in Browser</span>
+        </a>
+      </div>
+    `
+    : "";
+}
 
 function renderDesignTab(main: HTMLElement): void {
   if (!document.getElementById("design-split-root")) {
     main.innerHTML = `
       <div id="mobile-pane-switch" class="mobile-pane-switch"></div>
       <div id="design-split-root" class="design-split" data-mobile-pane="${escapeHtml(state.mobilePane)}">
-        <section class="chat-pane" aria-label="Design Chat">
-          <div id="chat-feed" class="chat-feed"></div>
-          <div id="quick-prompts-bar" class="quick-prompts">
-            <button type="button" class="quick-chip" data-quick-prompt="Refine spacing, typography, and card alignment">Polish layout</button>
-            <button type="button" class="quick-chip" data-quick-prompt="Add an instant search filter bar">Add search filter</button>
-            <button type="button" class="quick-chip" data-quick-prompt="Send an automatic confirmation email when someone submits the form">Email confirmation</button>
-            <button type="button" class="quick-chip" data-quick-prompt="Add a CSV download button for this data">Add CSV export</button>
-          </div>
-          <div class="composer-box">
-            <div id="composer-chip-slot"></div>
-            <form id="chat-form" class="composer-form">
-              <textarea id="chat-input" class="composer-input" rows="2" placeholder="Describe a change in plain language…"></textarea>
-              <button id="chat-send-btn" type="submit" class="btn btn-primary" style="height:40px;padding:0 14px;">
-                ${icon("send", 14)}
-                <span>Send</span>
+        <section id="workbench-pane" class="workbench-pane" aria-label="Kernbox Linux CLI Workbench">
+          <div id="wb-tabs-slot" class="workbench-tabs"></div>
+          <div class="workbench-actions">
+            ${WORKBENCH_CLI_LAUNCHERS.map(
+              (cli) => `
+              <button type="button" class="wb-chip" data-wb-launch="${escapeHtml(cli.id)}" title="${escapeHtml(cli.title)}">
+                ${icon("terminal", 11)}
+                <span>${escapeHtml(cli.label)}</span>
               </button>
-            </form>
-            <div class="composer-hint">
-              <span>Press Enter to send · Shift+Enter for new line</span>
-              <span class="tabular">Cost tracked live</span>
+            `
+            ).join("")}
+            <button id="btn-wb-upload-img" type="button" class="wb-chip" title="Attach or drag-and-drop an image into your workspace">
+              ${icon("upload", 11)}
+              <span>Image</span>
+            </button>
+            <input id="wb-image-file-input" type="file" accept="image/*" style="display:none;" />
+          </div>
+          <div id="wb-url-slot"></div>
+          <div id="workbench-xterm" class="workbench-xterm-wrap"></div>
+          <div class="workbench-drop-overlay" aria-hidden="true">
+            ${icon("upload", 24)}
+            <div style="font-weight:600;font-size:14px;">Drop image to attach</div>
+            <div style="font-size:12px;color:#a8a29e;">Saves to <code class="mono">.aloha-context/uploads/</code> and inserts <code class="mono">@path</code> into the terminal</div>
+          </div>
+          <div class="workbench-keys-bar">
+            <div class="workbench-keys-group">
+              <button type="button" class="wb-key-btn" data-wb-key="up" title="Arrow Up">&uarr;</button>
+              <button type="button" class="wb-key-btn" data-wb-key="down" title="Arrow Down">&darr;</button>
+              <button type="button" class="wb-key-btn" data-wb-key="left" title="Arrow Left">&larr;</button>
+              <button type="button" class="wb-key-btn" data-wb-key="right" title="Arrow Right">&rarr;</button>
+              <button type="button" class="wb-key-btn" data-wb-key="tab" title="Tab">Tab</button>
+              <button type="button" class="wb-key-btn" data-wb-key="enter" title="Enter">Enter</button>
+              <button type="button" class="wb-key-btn" data-wb-key="esc" title="Escape">Esc</button>
+              <button type="button" class="wb-key-btn" data-wb-key="ctrlc" title="Interrupt (Ctrl+C)">Ctrl+C</button>
             </div>
+            <button id="btn-wb-restart" type="button" class="wb-key-btn" title="Restart active shell">Restart</button>
           </div>
         </section>
 
@@ -1315,28 +1727,98 @@ function renderDesignTab(main: HTMLElement): void {
       </div>
     `;
 
-    main.querySelectorAll<HTMLButtonElement>("[data-quick-prompt]").forEach((btn) => {
+    main.querySelectorAll<HTMLButtonElement>("[data-wb-launch]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const prompt = btn.dataset.quickPrompt ?? "";
-        const input = document.getElementById("chat-input") as HTMLTextAreaElement | null;
-        if (input) {
-          input.value = prompt;
-          input.focus();
+        const cli = WORKBENCH_CLI_LAUNCHERS.find((c) => c.id === btn.dataset.wbLaunch);
+        if (!cli) return;
+        sendWorkbenchInput(cli.cmd);
+        wbXterm?.focus();
+      });
+    });
+
+    const imgInput = document.getElementById("wb-image-file-input") as HTMLInputElement | null;
+    document.getElementById("btn-wb-upload-img")?.addEventListener("click", () => {
+      imgInput?.click();
+    });
+    imgInput?.addEventListener("change", () => {
+      const file = imgInput.files?.[0];
+      if (file) {
+        void uploadAndInjectImage(file);
+        imgInput.value = "";
+      }
+    });
+
+    const wbPane = document.getElementById("workbench-pane");
+    if (wbPane) {
+      let dragDepth = 0;
+      wbPane.addEventListener("dragenter", (e) => {
+        if (e.dataTransfer?.types.includes("Files")) {
+          e.preventDefault();
+          dragDepth += 1;
+          wbPane.classList.add("is-dragging");
+        }
+      });
+      wbPane.addEventListener("dragover", (e) => {
+        if (e.dataTransfer?.types.includes("Files")) {
+          e.preventDefault();
+        }
+      });
+      wbPane.addEventListener("dragleave", () => {
+        dragDepth = Math.max(0, dragDepth - 1);
+        if (dragDepth === 0) wbPane.classList.remove("is-dragging");
+      });
+      wbPane.addEventListener("drop", (e) => {
+        e.preventDefault();
+        dragDepth = 0;
+        wbPane.classList.remove("is-dragging");
+        const file = e.dataTransfer?.files?.[0];
+        if (file) {
+          void uploadAndInjectImage(file);
+        }
+      });
+      wbPane.addEventListener("paste", (e) => {
+        const items = e.clipboardData?.items;
+        if (!items) return;
+        for (const item of Array.from(items)) {
+          if (item.type.startsWith("image/")) {
+            const file = item.getAsFile();
+            if (file) {
+              e.preventDefault();
+              void uploadAndInjectImage(file);
+              return;
+            }
+          }
+        }
+      });
+    }
+
+    const keyMap: Record<string, string> = {
+      up: "\x1b[A",
+      down: "\x1b[B",
+      right: "\x1b[C",
+      left: "\x1b[D",
+      tab: "\t",
+      enter: "\r",
+      esc: "\x1b",
+      ctrlc: "\x03"
+    };
+    main.querySelectorAll<HTMLButtonElement>("[data-wb-key]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const seq = keyMap[btn.dataset.wbKey || ""];
+        if (seq) {
+          sendWorkbenchInput(seq);
+          wbXterm?.focus();
         }
       });
     });
 
-    const inputEl = document.getElementById("chat-input") as HTMLTextAreaElement | null;
-    inputEl?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && !e.shiftKey) {
-        e.preventDefault();
-        void submitChatForm();
-      }
-    });
-
-    document.getElementById("chat-form")?.addEventListener("submit", (e) => {
-      e.preventDefault();
-      void submitChatForm();
+    document.getElementById("btn-wb-restart")?.addEventListener("click", () => {
+      const sid = state.wbActiveSessionId;
+      const current = state.wbSessions.find((s) => s.id === sid);
+      wsClient?.send({ type: "terminal:kill", sessionId: sid });
+      window.setTimeout(() => {
+        attachWorkbenchSession(sid, current?.title || "Shell 1");
+      }, 150);
     });
 
     document.getElementById("preview-iframe")?.addEventListener("load", () => {
@@ -1350,8 +1832,9 @@ function renderDesignTab(main: HTMLElement): void {
   }
 
   renderMobilePaneSwitch();
-  renderChatFeed();
-  renderComposerSelectionChip();
+  renderWorkbenchTabs();
+  renderWorkbenchUrlBanner();
+  mountWorkbenchTerminal();
   renderPreviewToolbar();
   renderPreviewChrome();
   syncPreviewIframeSrc(false);
@@ -1365,8 +1848,8 @@ function renderMobilePaneSwitch(): void {
   splitEl.setAttribute("data-mobile-pane", state.mobilePane);
   switchEl.innerHTML = `
     <button id="mob-btn-chat" type="button" class="mobile-pane-btn ${state.mobilePane === "chat" ? "is-active" : ""}">
-      ${icon("sparkles", 14)}
-      <span>Chat</span>
+      ${icon("terminal", 14)}
+      <span>Terminal</span>
     </button>
     <button id="mob-btn-preview" type="button" class="mobile-pane-btn ${state.mobilePane === "preview" ? "is-active" : ""}">
       ${icon("eye", 14)}
@@ -1378,6 +1861,7 @@ function renderMobilePaneSwitch(): void {
   document.getElementById("mob-btn-chat")?.addEventListener("click", () => {
     state.mobilePane = "chat";
     renderMobilePaneSwitch();
+    wbFitAddon?.fit();
   });
   document.getElementById("mob-btn-preview")?.addEventListener("click", () => {
     state.mobilePane = "preview";
@@ -1651,9 +2135,9 @@ function renderPreviewToolbar(): void {
 
   toolbar.innerHTML = `
     <div class="preview-toolbar-group">
-      <button id="btn-click-to-edit" type="button" class="btn ${state.pickerEnabled ? "btn-primary" : ""}" title="Pick any element in your app to edit">
+      <button id="btn-click-to-edit" type="button" class="btn ${state.pickerEnabled ? "btn-primary" : ""}" title="Click any element on your live site to insert its reference into the terminal">
         ${icon("mouse-pointer", 14)}
-        <span>${state.pickerEnabled ? "Picking element…" : "Click to Edit"}</span>
+        <span>${state.pickerEnabled ? "Picking…" : "Pick Element"}</span>
       </button>
 
       <form id="preview-route-form" class="route-bar">
@@ -1689,7 +2173,7 @@ function renderPreviewToolbar(): void {
   banner.innerHTML = state.pickerEnabled
     ? `
       <div class="picker-banner">
-        <span>${icon("mouse-pointer", 13)} Click any element inside the live preview below to pin it to chat.</span>
+        <span>${icon("mouse-pointer", 13)} Click any element inside the live preview below to insert its reference directly into the terminal.</span>
         <button id="btn-cancel-picker" type="button" class="btn btn-sm">Cancel</button>
       </div>
     `
@@ -1727,10 +2211,8 @@ function renderPreviewToolbar(): void {
   });
 
   document.getElementById("btn-open-appearance")?.addEventListener("click", () => {
-    state.appearanceOpen = true;
     state.draftTheme = normalizeThemeTokens(b.theme);
-    renderPreviewToolbar();
-    renderAppearanceDrawer();
+    openSideDrawer(state.appearanceOpen ? null : "appearance");
   });
 }
 
@@ -1764,6 +2246,501 @@ function renderPreviewChrome(): void {
     </div>
     <span class="pill" style="flex-shrink:0;">${escapeHtml(b.theme.preset)} · ${escapeHtml(b.theme.colorMode)}</span>
   `;
+}
+
+// ==================== SIDE DRAWER DISPATCHER (APPEARANCE / SKILLS / HEAL LOG / GUIDE) ====================
+
+type SideDrawerKind = "appearance" | "skills" | "heal" | "guide" | null;
+
+function openSideDrawer(kind: SideDrawerKind): void {
+  state.appearanceOpen = kind === "appearance";
+  state.skillsDrawerOpen = kind === "skills";
+  state.healDrawerOpen = kind === "heal";
+  state.guideDrawerOpen = kind === "guide";
+  renderPreviewToolbar();
+  renderWorkbenchTabs();
+  renderSideDrawer();
+  if (kind === "skills") {
+    void loadSkillsDrawerData();
+  }
+}
+
+function renderSideDrawer(): void {
+  const root = document.getElementById("drawer-root");
+  if (!root) return;
+  if (state.appearanceOpen) {
+    renderAppearanceDrawer();
+  } else if (state.skillsDrawerOpen) {
+    renderSkillsDrawer(root);
+  } else if (state.healDrawerOpen) {
+    renderHealDrawer(root);
+  } else if (state.guideDrawerOpen) {
+    renderGuideDrawer(root);
+  } else {
+    root.innerHTML = "";
+  }
+}
+
+const STARTER_SKILL_TEMPLATES: Array<{ slug: string; title: string; content: string }> = [
+  {
+    slug: "aloha-ui-designer",
+    title: "ALOHA UI Designer",
+    content: `---
+name: aloha-ui-designer
+description: Design calm, fast, zero-build HTMX + CSS pages following ALOHA principles.
+---
+
+# ALOHA UI Designer
+
+- Keep markup semantic HTML5 with progressive HTMX enhancements (\`hx-get\`, \`hx-post\`, \`hx-swap\`).
+- Reuse CSS custom properties from \`static/aloha-theme.css\` so Appearance presets work seamlessly.
+- Prefer clean typography, generous spacing, and accessible focus states over heavy JS frameworks.
+`
+  },
+  {
+    slug: "lapis-auth-rbac",
+    title: "Lapis Auth & RBAC",
+    content: `---
+name: lapis-auth-rbac
+description: Build secure member login, registration, sessions, and role-based access in Lapis/Lua.
+---
+
+# Lapis Auth & RBAC
+
+- Always use \`aloha_auth.hash_password\` / \`aloha_auth.verify_password\` (scrypt) via the Studio bridge.
+- Protect mutating POST routes with CSRF tokens and check \`self.current_user.role\` before admin actions.
+- Never log plaintext passwords or session secrets.
+`
+  },
+  {
+    slug: "sqlite-schema-helper",
+    title: "SQLite Schema Helper",
+    content: `---
+name: sqlite-schema-helper
+description: Safely evolve SQLite tables with idempotent migrations and parameterized queries.
+---
+
+# SQLite Schema Helper
+
+- Use \`CREATE TABLE IF NOT EXISTS\` and \`ALTER TABLE\` checks so restarts are idempotent.
+- Always use parameterized SQL queries (\`?\`) — never concatenate user input into SQL strings.
+- Keep tables clean so they are immediately editable in ALOHA Studio's Data & Mail tab.
+`
+  }
+];
+
+async function loadSkillsDrawerData(): Promise<void> {
+  state.skillsLoading = true;
+  renderSideDrawer();
+  try {
+    const list = await studioApi.listSkills();
+    state.skillsList = list.skills;
+    state.skillsHasAgentsMd = list.hasAgentsMd;
+    const slugToLoad = state.activeSkillSlug || "__agents__";
+    const res = await studioApi.getSkillContent(slugToLoad);
+    state.activeSkillSlug = slugToLoad;
+    state.activeSkillContent = res.content;
+  } catch (err) {
+    addToast(err instanceof Error ? err.message : "Failed to load skills.", "danger");
+  } finally {
+    state.skillsLoading = false;
+    if (state.skillsDrawerOpen) renderSideDrawer();
+  }
+}
+
+async function selectSkillSlug(slug: string): Promise<void> {
+  state.activeSkillSlug = slug;
+  state.skillsLoading = true;
+  renderSideDrawer();
+  try {
+    const res = await studioApi.getSkillContent(slug);
+    state.activeSkillContent = res.content;
+  } catch (err) {
+    state.activeSkillContent = "";
+    addToast(err instanceof Error ? err.message : "Failed to load skill.", "danger");
+  } finally {
+    state.skillsLoading = false;
+    if (state.skillsDrawerOpen) renderSideDrawer();
+  }
+}
+
+function renderSkillsDrawer(root: HTMLElement): void {
+  const isAgents = state.activeSkillSlug === "__agents__";
+  root.innerHTML = `
+    <div id="side-drawer-backdrop" class="drawer-backdrop">
+      <aside class="drawer-panel" role="dialog" aria-label="Skills & AGENTS.md Manager" style="width:min(540px,100vw);">
+        <div class="drawer-head">
+          <div>
+            <h2 class="card-title">Skills &amp; AGENTS.md</h2>
+            <p class="card-desc">Reusable instructions picked up automatically by <code class="mono">agy</code>, <code class="mono">claude</code>, <code class="mono">codex</code>, and <code class="mono">opencode</code>.</p>
+          </div>
+          <button id="btn-close-side-drawer" type="button" class="btn btn-ghost btn-icon" aria-label="Close Skills drawer">
+            ${icon("x", 16)}
+          </button>
+        </div>
+
+        <div class="drawer-body" style="gap:14px;">
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            <button type="button" class="table-pill ${isAgents ? "is-active" : ""}" data-skill-select="__agents__">
+              ${icon("file", 12)}
+              <span>AGENTS.md</span>
+            </button>
+            ${state.skillsList
+              .map(
+                (sk) => `
+              <button type="button" class="table-pill ${state.activeSkillSlug === sk.slug ? "is-active" : ""}" data-skill-select="${escapeHtml(sk.slug)}">
+                ${icon("sparkles", 12)}
+                <span>${escapeHtml(sk.slug)}</span>
+              </button>
+            `
+              )
+              .join("")}
+          </div>
+
+          <form id="skill-create-form" style="display:flex;gap:8px;">
+            <input id="skill-new-slug" class="input mono" type="text" placeholder="new-skill-slug (e.g. newsletter-helper)" style="flex:1;" />
+            <button type="submit" class="btn btn-sm">
+              ${icon("plus", 12)}
+              <span>New Skill</span>
+            </button>
+          </form>
+
+          <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+            <span style="font-size:11.5px;color:var(--ink-muted);">1-click starters:</span>
+            ${STARTER_SKILL_TEMPLATES.map(
+              (tpl) => `
+              <button type="button" class="quick-chip" data-skill-template="${escapeHtml(tpl.slug)}">${escapeHtml(tpl.title)}</button>
+            `
+            ).join("")}
+          </div>
+
+          <label class="field" style="flex:1;">
+            <span class="field-label mono">${isAgents ? "AGENTS.md" : `.agents/skills/${escapeHtml(state.activeSkillSlug)}/SKILL.md`}</span>
+            <textarea id="skill-editor-textarea" class="input mono" rows="16" style="font-size:12px;line-height:1.5;resize:vertical;" ${state.skillsLoading ? "disabled" : ""}>${escapeHtml(state.activeSkillContent)}</textarea>
+          </label>
+        </div>
+
+        <div class="drawer-foot">
+          ${
+            !isAgents
+              ? `<button id="btn-skill-delete" type="button" class="btn btn-danger btn-sm">${icon("trash", 13)} Delete</button>`
+              : `<span style="font-size:11.5px;color:var(--ink-muted);">Workspace-wide agent rules</span>`
+          }
+          <button id="btn-skill-save" type="button" class="btn btn-primary" ${state.skillsSaving ? "disabled" : ""}>
+            ${icon("check", 14)}
+            <span>${state.skillsSaving ? "Saving…" : "Save"}</span>
+          </button>
+        </div>
+      </aside>
+    </div>
+  `;
+
+  document.getElementById("side-drawer-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) openSideDrawer(null);
+  });
+  document.getElementById("btn-close-side-drawer")?.addEventListener("click", () => openSideDrawer(null));
+
+  root.querySelectorAll<HTMLButtonElement>("[data-skill-select]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const slug = btn.dataset.skillSelect || "__agents__";
+      void selectSkillSlug(slug);
+    });
+  });
+
+  document.getElementById("skill-create-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const raw = (document.getElementById("skill-new-slug") as HTMLInputElement).value.trim().toLowerCase();
+    const slug = raw.replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+    if (!slug) {
+      addToast("Please enter a valid skill slug (letters, numbers, hyphens).", "warning");
+      return;
+    }
+    const starter = `---\nname: ${slug}\ndescription: Custom ALOHA workspace skill.\n---\n\n# ${slug}\n\nDescribe the conventions, patterns, or checklist the AI CLI should follow.\n`;
+    try {
+      await studioApi.saveSkill(slug, starter);
+      const list = await studioApi.listSkills();
+      state.skillsList = list.skills;
+      state.activeSkillSlug = slug;
+      state.activeSkillContent = starter;
+      addToast(`Created skill "${slug}".`, "success");
+      renderSideDrawer();
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Failed to create skill.", "danger");
+    }
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-skill-template]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const tpl = STARTER_SKILL_TEMPLATES.find((t) => t.slug === btn.dataset.skillTemplate);
+      if (!tpl) return;
+      try {
+        await studioApi.saveSkill(tpl.slug, tpl.content);
+        const list = await studioApi.listSkills();
+        state.skillsList = list.skills;
+        state.activeSkillSlug = tpl.slug;
+        state.activeSkillContent = tpl.content;
+        addToast(`Added starter skill "${tpl.title}".`, "success");
+        renderSideDrawer();
+      } catch (err) {
+        addToast(err instanceof Error ? err.message : "Failed to add template skill.", "danger");
+      }
+    });
+  });
+
+  document.getElementById("btn-skill-save")?.addEventListener("click", async () => {
+    const content = (document.getElementById("skill-editor-textarea") as HTMLTextAreaElement).value;
+    state.skillsSaving = true;
+    renderSideDrawer();
+    try {
+      await studioApi.saveSkill(state.activeSkillSlug, content);
+      const list = await studioApi.listSkills();
+      state.skillsList = list.skills;
+      state.activeSkillContent = content;
+      addToast(`Saved ${state.activeSkillSlug === "__agents__" ? "AGENTS.md" : state.activeSkillSlug}.`, "success");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Failed to save.", "danger");
+    } finally {
+      state.skillsSaving = false;
+      if (state.skillsDrawerOpen) renderSideDrawer();
+    }
+  });
+
+  document.getElementById("btn-skill-delete")?.addEventListener("click", async () => {
+    if (isAgents) return;
+    try {
+      await studioApi.deleteSkill(state.activeSkillSlug);
+      const list = await studioApi.listSkills();
+      state.skillsList = list.skills;
+      state.activeSkillSlug = "__agents__";
+      addToast("Skill deleted.", "info");
+      await selectSkillSlug("__agents__");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Failed to delete skill.", "danger");
+    }
+  });
+}
+
+function renderHealDrawer(root: HTMLElement): void {
+  const b = state.bootstrap;
+  if (!b) return;
+  const { health } = b;
+  const tripped = health.circuitTrippedFingerprints ?? [];
+  const healCards = (b.cards ?? [])
+    .filter((c) => c.kind === "heal" || c.kind === "rollback" || c.kind === "error" || c.kind === "gate" || c.kind === "review")
+    .slice(-25)
+    .reverse();
+  const errors = state.errorEvents.slice(0, 20);
+  const recentLogs = state.cliLogs.slice(-120).join("\n");
+
+  root.innerHTML = `
+    <div id="side-drawer-backdrop" class="drawer-backdrop">
+      <aside class="drawer-panel" role="dialog" aria-label="Self-Healing & Guard Activity Log" style="width:min(540px,100vw);">
+        <div class="drawer-head">
+          <div>
+            <h2 class="card-title">Self-Healing &amp; Guard Log</h2>
+            <p class="card-desc">Live transparency into syntax gates, runtime errors, auto-rollbacks, and self-healing runs.</p>
+          </div>
+          <button id="btn-close-side-drawer" type="button" class="btn btn-ghost btn-icon" aria-label="Close Self-Healing Log">
+            ${icon("x", 16)}
+          </button>
+        </div>
+
+        <div class="drawer-body" style="gap:14px;">
+          <div class="guide-step-card">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <div style="display:flex;align-items:center;gap:8px;font-weight:600;font-size:13px;">
+                <span class="health-dot is-${escapeHtml(health.state)}"></span>
+                <span>${escapeHtml(health.label)}</span>
+              </div>
+              <span class="pill tabular">Open errors: ${escapeHtml(health.openErrorsCount)}</span>
+            </div>
+            <div style="font-size:12px;color:var(--ink-secondary);">${escapeHtml(health.detail)}</div>
+            <div style="font-size:11.5px;color:var(--ink-muted);">
+              Last self-heal: <strong>${escapeHtml(formatDateTime(health.lastHealAt))}</strong>
+              ${health.lastReviewSummary ? ` · Security check: ${escapeHtml(health.lastReviewSummary)}` : ""}
+            </div>
+            ${
+              tripped.length > 0
+                ? `<div class="pill pill-danger">Circuit breaker active: <code class="mono">${escapeHtml(tripped.join(", "))}</code></div>`
+                : ""
+            }
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:8px;">
+            <div style="font-size:11.5px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;letter-spacing:0.04em;">Self-Healing &amp; Guard Timeline</div>
+            ${
+              healCards.length === 0
+                ? `<div style="font-size:12px;color:var(--ink-muted);padding:12px;border:1px solid var(--border);border-radius:var(--radius-sm);background:var(--bg);">No self-healing or rollback events yet. Your site is running smoothly.</div>`
+                : healCards
+                    .map(
+                      (c) => `
+                  <div class="guide-step-card" style="gap:4px;padding:10px 12px;">
+                    <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                      <span style="font-weight:600;font-size:12.5px;display:inline-flex;align-items:center;gap:6px;">
+                        ${icon(activityIconForKind(c.kind), 13)}
+                        <span>${escapeHtml(c.title)}</span>
+                      </span>
+                      <span class="tabular" style="font-size:11px;color:var(--ink-muted);">${escapeHtml(formatTimeShort(c.timestamp))}</span>
+                    </div>
+                    ${c.detail ? `<div style="font-size:12px;color:var(--ink-secondary);white-space:pre-wrap;">${escapeHtml(c.detail)}</div>` : ""}
+                  </div>
+                `
+                    )
+                    .join("")
+            }
+          </div>
+
+          ${
+            errors.length > 0
+              ? `
+            <div style="display:flex;flex-direction:column;gap:8px;">
+              <div style="font-size:11.5px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;letter-spacing:0.04em;">Captured Runtime Errors (${escapeHtml(errors.length)})</div>
+              ${errors
+                .map(
+                  (err) => `
+                <div class="guide-step-card" style="gap:6px;padding:10px 12px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                    <span class="mono" style="font-size:11.5px;font-weight:600;">${escapeHtml(err.route || "/")} · ${escapeHtml(err.statusCode)}</span>
+                    <button type="button" class="btn btn-sm" data-heal-send-err="${escapeHtml(err.message.slice(0, 220))}">
+                      ${icon("terminal", 11)}
+                      <span>Fix in Shell</span>
+                    </button>
+                  </div>
+                  <div class="mono" style="font-size:11.5px;color:var(--danger);white-space:pre-wrap;word-break:break-word;">${escapeHtml(err.message)}</div>
+                </div>
+              `
+                )
+                .join("")}
+            </div>
+          `
+              : ""
+          }
+
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <div style="font-size:11.5px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;letter-spacing:0.04em;">Live Runner Output</div>
+            <pre id="heal-cli-stream" class="mono" style="margin:0;padding:10px 12px;border-radius:var(--radius-sm);background:#151412;color:#e7e5e4;font-size:11.5px;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;">${escapeHtml(recentLogs || "Waiting for self-healing or guard output…")}</pre>
+          </div>
+        </div>
+
+        <div class="drawer-foot">
+          <button id="btn-heal-send-prompt" type="button" class="btn btn-sm">
+            ${icon("terminal", 13)}
+            <span>Ask AI in Shell to Check Logs</span>
+          </button>
+          <button id="btn-heal-close-bottom" type="button" class="btn btn-primary btn-sm">Done</button>
+        </div>
+      </aside>
+    </div>
+  `;
+
+  document.getElementById("side-drawer-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) openSideDrawer(null);
+  });
+  document.getElementById("btn-close-side-drawer")?.addEventListener("click", () => openSideDrawer(null));
+  document.getElementById("btn-heal-close-bottom")?.addEventListener("click", () => openSideDrawer(null));
+
+  root.querySelectorAll<HTMLButtonElement>("[data-heal-send-err]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const msg = btn.dataset.healSendErr || "";
+      openSideDrawer(null);
+      switchPrimaryTab("design");
+      sendWorkbenchInput(`Please fix this runtime error safely: ${msg} `);
+      wbXterm?.focus();
+    });
+  });
+
+  document.getElementById("btn-heal-send-prompt")?.addEventListener("click", () => {
+    openSideDrawer(null);
+    switchPrimaryTab("design");
+    sendWorkbenchInput("Please inspect the app for any runtime or syntax errors and verify all routes work cleanly. ");
+    wbXterm?.focus();
+  });
+}
+
+function renderGuideDrawer(root: HTMLElement): void {
+  root.innerHTML = `
+    <div id="side-drawer-backdrop" class="drawer-backdrop">
+      <aside class="drawer-panel" role="dialog" aria-label="Quick Start Guide">
+        <div class="drawer-head">
+          <div>
+            <h2 class="card-title">ALOHA Quick Start</h2>
+            <p class="card-desc">Your live website at <code class="mono">/</code>, your AI Linux workbench at <code class="mono">/_studio</code>.</p>
+          </div>
+          <button id="btn-close-side-drawer" type="button" class="btn btn-ghost btn-icon" aria-label="Close Quick Start Guide">
+            ${icon("x", 16)}
+          </button>
+        </div>
+
+        <div class="drawer-body" style="gap:12px;">
+          <div class="guide-step-card">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="guide-step-num">1</span>
+              <strong style="font-size:13px;">Launch any AI CLI in 1 click</strong>
+            </div>
+            <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
+              Click <strong>agy</strong>, <strong>claude</strong>, <strong>codex</strong>, <strong>gemini</strong>, or <strong>opencode</strong> in the terminal bar.
+              Everything installs persistently inside your isolated sandbox and runs with auto-approved edits so you are not interrupted by constant confirmation prompts.
+            </p>
+            <div>
+              <button id="btn-guide-launch-agy" type="button" class="btn btn-primary btn-sm">
+                ${icon("terminal", 12)}
+                <span>Launch agy now</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="guide-step-card">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="guide-step-num">2</span>
+              <strong style="font-size:13px;">Sign in with your own account</strong>
+            </div>
+            <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
+              When your CLI displays a sign-in link, ALOHA automatically surfaces an <strong>Open in Browser</strong> button above the terminal.
+              Your session stays alive in the background even if you reload the page.
+            </p>
+          </div>
+
+          <div class="guide-step-card">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="guide-step-num">3</span>
+              <strong style="font-size:13px;">Point at elements &amp; drop screenshots</strong>
+            </div>
+            <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
+              Click <strong>Pick Element</strong> on the Live Preview to inject any element's selector &amp; route straight into the terminal — or drag &amp; drop / paste screenshots directly onto the terminal.
+            </p>
+          </div>
+
+          <div class="guide-step-card">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span class="guide-step-num">4</span>
+              <strong style="font-size:13px;">Safe Publishing, Time Machine &amp; Self-Healing</strong>
+            </div>
+            <p style="font-size:12px;color:var(--ink-secondary);margin:0;">
+              Every edit reloads your live preview automatically. Use <strong>History</strong> to roll back anytime, <strong>Heal Log</strong> to inspect automatic recovery, and <strong>Site &amp; Access</strong> to control who can visit <code class="mono">/</code>.
+            </p>
+          </div>
+        </div>
+
+        <div class="drawer-foot">
+          <span style="font-size:11.5px;color:var(--ink-muted);">ALOHA · OpenResty + Lapis + HTMX</span>
+          <button id="btn-guide-done" type="button" class="btn btn-primary btn-sm">Got it</button>
+        </div>
+      </aside>
+    </div>
+  `;
+
+  document.getElementById("side-drawer-backdrop")?.addEventListener("click", (e) => {
+    if (e.target === e.currentTarget) openSideDrawer(null);
+  });
+  document.getElementById("btn-close-side-drawer")?.addEventListener("click", () => openSideDrawer(null));
+  document.getElementById("btn-guide-done")?.addEventListener("click", () => openSideDrawer(null));
+  document.getElementById("btn-guide-launch-agy")?.addEventListener("click", () => {
+    openSideDrawer(null);
+    switchPrimaryTab("design");
+    const agy = WORKBENCH_CLI_LAUNCHERS[0];
+    if (agy) sendWorkbenchInput(agy.cmd);
+    wbXterm?.focus();
+  });
 }
 
 // ==================== APPEARANCE ("AUSSEHEN") SLIDE-OVER DRAWER ====================
@@ -2860,123 +3837,31 @@ function renderTimeMachineTab(main: HTMLElement): void {
 function renderShareAiTab(main: HTMLElement): void {
   const b = state.bootstrap;
   if (!b) return;
-  const { config, budget, secrets, cliTools } = b;
-  const agent = config.agentConfig;
-  const pct = budget.dailyCapUsd > 0 ? Math.min(100, Math.round((budget.todayUsd / budget.dailyCapUsd) * 100)) : 0;
-  const budgetFillClass = pct >= 100 ? "is-over" : pct >= 80 ? "is-warn" : "";
+  const { config, secrets } = b;
 
   const accessCards: Array<{ id: AccessMode; title: string; desc: string; ic: IconName }> = [
     { id: "only_me", title: "Only Me", desc: "Protected by your Cloudron owner login", ic: "lock" },
     { id: "cloudron_team", title: "Cloudron Team", desc: "Signed-in users on your Cloudron server", ic: "users" },
     { id: "password", title: "Password", desc: "Shared link plus a site passphrase", ic: "key" },
-    { id: "public", title: "Public", desc: "Open to everyone on the live domain", ic: "globe" }
+    { id: "public", title: "Public", desc: "Open to everyone at /", ic: "globe" }
   ];
-
-  const adapterOptions: Array<{ id: AgentAdapterId; label: string }> = [
-    { id: "antigravity", label: "Google Antigravity CLI (agy · AGY Account)" },
-    { id: "opencode", label: "OpenCode (75+ providers & Ollama)" },
-    { id: "claude-code", label: "Claude Code CLI" },
-    { id: "codex", label: "OpenAI Codex CLI" },
-    { id: "gemini", label: "Google Gemini CLI" },
-    { id: "acp", label: "ACP (Agent Client Protocol)" },
-    { id: "direct-llm", label: "Direct Built-In LLM Runner" },
-    { id: "custom", label: "Custom CLI Command" }
-  ];
-
-  const agyTool = cliTools.find((t) => t.id === "antigravity");
-  const agyInstalled = Boolean(agyTool?.installed || state.agyStatus?.installed);
-  const agyAuthed = Boolean(state.agyStatus?.authenticated);
-  const agyActive = agent.adapter === "antigravity";
 
   main.innerHTML = `
     <div class="scroll-page">
       <div class="page-container is-narrow">
         <div class="page-header">
           <div>
-            <h1 class="page-title">AI Assistant, Sharing &amp; Security</h1>
-            <p class="page-subtitle">Connect your Antigravity (agy) or BYO-CLI account, configure site access, encrypted keys, and spend caps.</p>
-            <div class="aloha-manifesto-strip">ALOHA Philosophy · Live OpenResty + Lapis + HTMX · Zero lock-in, your server, your AI.</div>
-          </div>
-          <div style="display:flex;flex-wrap:wrap;gap:8px;">
-            <button id="btn-open-cli-terminal-settings" type="button" class="btn">
-              ${icon("terminal", 14)}
-              <span>CLI Terminal</span>
-            </button>
-            <button id="btn-open-ai-profile-import" type="button" class="btn">
-              ${icon("upload", 14)}
-              <span>Import AI Profile</span>
-            </button>
-            <button id="btn-open-ai-profile-export" type="button" class="btn">
-              ${icon("copy", 14)}
-              <span>Export AI Profile</span>
-            </button>
+            <h1 class="page-title">Site &amp; Access</h1>
+            <p class="page-subtitle">Your live website is served at <code class="mono">/</code> and this console at <code class="mono">/_studio</code> via Cloudron OIDC.</p>
+            <div class="aloha-manifesto-strip">ALOHA Philosophy · Live OpenResty + Lapis + HTMX · Zero lock-in, your server, your CLI.</div>
           </div>
         </div>
-
-        <!-- Antigravity CLI (agy) & Account Sign-In Hero -->
-        <section class="agy-hero-card">
-          <div class="agy-hero-head">
-            <div style="display:flex;flex-direction:column;gap:4px;">
-              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
-                <h2 class="agy-hero-title">Google Antigravity CLI (<span class="mono">agy</span>)</h2>
-                ${
-                  agyAuthed
-                    ? `<span class="pill pill-success">${icon("check", 12)} Connected to AGY Account</span>`
-                    : agyInstalled
-                      ? `<span class="pill pill-warning">Installed · Sign in required</span>`
-                      : `<span class="pill">Not installed</span>`
-                }
-                ${agyActive ? `<span class="pill pill-accent">Active AI</span>` : ""}
-              </div>
-              <p class="card-desc">
-                Use your Google Antigravity subscription directly via <code class="mono">agy acp</code> without separate API keys.
-                Credentials are stored persistently in an isolated <code class="mono">aloha-agent</code> sandbox (UID 2001) — unreachable by your live web app.
-              </p>
-              ${
-                state.agyStatus?.version
-                  ? `<div style="font-size:11.5px;color:var(--ink-muted);"><span class="mono">${escapeHtml(state.agyStatus.version)}</span> · ${escapeHtml(state.agyStatus.detail)}</div>`
-                  : ""
-              }
-            </div>
-            <div class="agy-hero-actions">
-              ${
-                !agyInstalled
-                  ? `
-                <button id="btn-agy-install" type="button" class="btn btn-primary" ${state.installingCliId === "antigravity" ? "disabled" : ""}>
-                  ${icon("download", 14)}
-                  <span>${state.installingCliId === "antigravity" ? "Installing agy…" : "1-Click Install agy"}</span>
-                </button>
-              `
-                  : `
-                <button id="btn-agy-login-guided" type="button" class="btn ${agyAuthed ? "" : "btn-primary"}">
-                  ${icon("key", 14)}
-                  <span>${agyAuthed ? "Re-authenticate AGY" : "Sign in with Antigravity Account"}</span>
-                </button>
-                ${
-                  !agyActive
-                    ? `<button id="btn-agy-activate" type="button" class="btn btn-primary">${icon("sparkles", 14)} Use agy for Studio</button>`
-                    : ""
-                }
-                ${
-                  agyAuthed
-                    ? `<button id="btn-agy-logout" type="button" class="btn btn-ghost btn-sm">Sign out</button>`
-                    : ""
-                }
-              `
-              }
-              <button id="btn-agy-open-terminal" type="button" class="btn">
-                ${icon("terminal", 14)}
-                <span>Open CLI Terminal</span>
-              </button>
-            </div>
-          </div>
-        </section>
 
         <!-- 1. Site Access & Publishing -->
         <section class="card card-pad" style="display:flex;flex-direction:column;gap:16px;">
           <div>
             <h2 class="card-title">1. Who can open this site?</h2>
-            <p class="card-desc">Enforced at the isolated live origin before traffic reaches your app.</p>
+            <p class="card-desc">Controls visitor access to <code class="mono">/</code>. The console at <code class="mono">/_studio</code> always requires your Cloudron admin login.</p>
           </div>
 
           <div class="access-grid">
@@ -3031,8 +3916,8 @@ function renderShareAiTab(main: HTMLElement): void {
               <input id="settings-site-name" class="input" type="text" value="${escapeHtml(config.siteName)}" required />
             </label>
             <label class="field">
-              <span class="field-label">Allowed Internal Hosts (e.g. Cloudron Ollama)</span>
-              <input id="settings-allowed-hosts" class="input mono" type="text" value="${escapeHtml((config.allowedInternalHosts ?? []).join(", "))}" placeholder="ollama.internal, litellm.local" />
+              <span class="field-label">Allowed Internal Hosts (Optional)</span>
+              <input id="settings-allowed-hosts" class="input mono" type="text" value="${escapeHtml((config.allowedInternalHosts ?? []).join(", "))}" placeholder="ollama.internal, api.local" />
             </label>
             <div style="display:flex;flex-wrap:wrap;align-items:center;gap:14px;">
               <label class="check-row">
@@ -3050,143 +3935,12 @@ function renderShareAiTab(main: HTMLElement): void {
           </form>
         </section>
 
-        <!-- 2. CLI Adapter, 1-Click Installer & 2-Tier Models -->
-        <section class="card card-pad" style="display:flex;flex-direction:column;gap:16px;">
-          <div>
-            <h2 class="card-title">2. AI CLI Adapter &amp; Model Tiers</h2>
-            <p class="card-desc">Switch CLIs or models anytime. Credentials stay in the encrypted vault and are injected only via ephemeral run tokens.</p>
-          </div>
-
-          <form id="ai-settings-form" style="display:flex;flex-direction:column;gap:14px;">
-            <div class="form-grid-2">
-              <label class="field">
-                <span class="field-label">CLI Adapter</span>
-                <select id="ai-adapter-select" class="select">
-                  ${adapterOptions
-                    .map(
-                      (o) =>
-                        `<option value="${escapeHtml(o.id)}" ${agent.adapter === o.id ? "selected" : ""}>${escapeHtml(o.label)}</option>`
-                    )
-                    .join("")}
-                </select>
-              </label>
-
-              <label class="field">
-                <span class="field-label">Provider</span>
-                <select id="ai-provider-select" class="select">
-                  ${(["anthropic", "openai", "gemini", "openrouter", "ollama", "custom"] as const)
-                    .map(
-                      (p) => `<option value="${escapeHtml(p)}" ${agent.provider === p ? "selected" : ""}>${escapeHtml(p)}</option>`
-                    )
-                    .join("")}
-                </select>
-              </label>
-
-              <label class="field">
-                <span class="field-label">Tier 1 — Builder Model (Design &amp; Features)</span>
-                <input id="ai-builder-model" class="input mono" type="text" value="${escapeHtml(agent.builderModel)}" placeholder="claude-sonnet-4-6" />
-              </label>
-
-              <label class="field">
-                <span class="field-label">Tier 2 — Guard Model (Auto-Review &amp; Self-Heal)</span>
-                <input id="ai-guard-model" class="input mono" type="text" value="${escapeHtml(agent.guardModel)}" placeholder="claude-haiku-4-5" />
-              </label>
-
-              <label class="field">
-                <span class="field-label">Ollama Base URL (Optional)</span>
-                <input id="ai-ollama-url" class="input mono" type="url" value="${escapeHtml(agent.ollamaBaseUrl ?? "")}" placeholder="http://ollama.example.internal:11434" />
-              </label>
-
-              <label class="field">
-                <span class="field-label">Custom Base URL / Command (Optional)</span>
-                <input id="ai-custom-url" class="input mono" type="text" value="${escapeHtml(agent.customBaseUrl ?? agent.customCommand ?? "")}" placeholder="https://api.example.com/v1 or custom-cli --json" />
-              </label>
-            </div>
-
-            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;">
-              <div style="display:flex;flex-wrap:wrap;gap:16px;">
-                <label class="check-row">
-                  <input id="ai-auto-review" type="checkbox" ${agent.autoReviewEnabled ? "checked" : ""} />
-                  <span>Automatic Security Check after commits</span>
-                </label>
-                <label class="check-row">
-                  <input id="ai-auto-heal" type="checkbox" ${agent.autoHealEnabled ? "checked" : ""} />
-                  <span>Automatic Self-Healing with Circuit Breaker</span>
-                </label>
-              </div>
-              <button type="submit" class="btn btn-primary">Save AI Config</button>
-            </div>
-          </form>
-
-          <div class="divider"></div>
-
-          <div>
-            <div style="font-size:12.5px;font-weight:600;margin-bottom:8px;">1-Click CLI Tool Manager (Persistent Studio Tools)</div>
-            <div class="cli-tools-list">
-              ${cliTools
-                .map(
-                  (tool) => `
-                <div class="cli-tool-row">
-                  <div style="min-width:0;">
-                    <div class="cli-tool-name">${escapeHtml(tool.name)}</div>
-                    <div class="cli-tool-meta">
-                      ${
-                        tool.installed
-                          ? `<span style="color:var(--success);">Ready (${escapeHtml(tool.source)})</span>`
-                          : `<span>Not installed</span>`
-                      }
-                      ${tool.supportsSubscriptionLogin ? " · OAuth / API key" : ""}
-                    </div>
-                  </div>
-                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
-                    ${
-                      tool.installed
-                        ? `<button type="button" class="btn btn-sm" data-cli-terminal="${escapeHtml(tool.id === "antigravity" ? "agy-login" : tool.id)}" title="Open interactive login terminal for ${escapeHtml(tool.name)}">
-                            ${icon("terminal", 12)}
-                            <span>Login</span>
-                          </button>`
-                        : ""
-                    }
-                    <button type="button" class="btn btn-sm ${tool.installed ? "" : "btn-primary"}" data-install-cli="${escapeHtml(tool.id)}" ${state.installingCliId === tool.id ? "disabled" : ""}>
-                      ${icon(tool.installed ? "refresh" : "download", 12)}
-                      <span>${state.installingCliId === tool.id ? "Installing…" : tool.installed ? "Update" : "Install"}</span>
-                    </button>
-                  </div>
-                </div>
-              `
-                )
-                .join("")}
-            </div>
-          </div>
-        </section>
-
-        <!-- 3. Daily Budget Cap -->
-        <section class="card card-pad" style="display:flex;flex-direction:column;gap:12px;">
-          <div class="toolbar-row">
-            <div>
-              <h2 class="card-title">3. Daily AI Budget Cap</h2>
-              <p class="card-desc">Autonomous security checks and self-healing pause automatically if today's spend reaches this limit.</p>
-            </div>
-            <span id="budget-cap-readout" class="pill pill-accent tabular">${escapeHtml(formatUsd(config.dailyBudgetUsd))} / day</span>
-          </div>
-
-          <input id="budget-cap-slider" class="range-input" type="range" min="0.5" max="25" step="0.5" value="${escapeHtml(config.dailyBudgetUsd)}" />
-          <div class="budget-bar">
-            <div class="budget-bar-fill ${budgetFillClass}" style="width:${escapeHtml(pct)}%;"></div>
-          </div>
-
-          <div class="toolbar-row" style="font-size:12px;color:var(--ink-muted);">
-            <span class="tabular">Today: <strong>${escapeHtml(formatUsd(budget.todayUsd))}</strong> (${escapeHtml(budget.runCountToday)} runs) · All-time: ${escapeHtml(formatUsd(budget.totalUsd))}</span>
-            <button id="btn-save-budget" type="button" class="btn btn-sm btn-primary">Save Budget Cap</button>
-          </div>
-        </section>
-
-        <!-- 4. Secret Vault Manager -->
+        <!-- 2. App Secrets Vault -->
         <section class="card">
           <div class="card-header">
             <div>
-              <h2 class="card-title">4. Secret Vault (AES-256-GCM)</h2>
-              <p class="card-desc">Store LLM API keys and app secrets safely. Values are write-only and never exposed to app code.</p>
+              <h2 class="card-title">2. App Secrets Vault (AES-256-GCM)</h2>
+              <p class="card-desc">Store encrypted app secrets (e.g. webhook tokens or third-party API keys). Values are write-only and never readable by visitors.</p>
             </div>
           </div>
 
@@ -3194,24 +3948,17 @@ function renderShareAiTab(main: HTMLElement): void {
             <form id="secret-add-form" class="toolbar-row" style="align-items:flex-end;">
               <label class="field" style="flex:1;min-width:190px;">
                 <span class="field-label">Secret Name</span>
-                <input id="secret-name-input" class="input mono" type="text" value="${escapeHtml(state.draftSecretName)}" placeholder="ANTHROPIC_API_KEY" required />
+                <input id="secret-name-input" class="input mono" type="text" value="${escapeHtml(state.draftSecretName)}" placeholder="STRIPE_WEBHOOK_SECRET" required />
               </label>
               <label class="field" style="flex:2;min-width:220px;">
                 <span class="field-label">Secret Value</span>
-                <input id="secret-value-input" class="input mono" type="password" value="${escapeHtml(state.draftSecretValue)}" placeholder="sk-…" required autocomplete="off" />
+                <input id="secret-value-input" class="input mono" type="password" value="${escapeHtml(state.draftSecretValue)}" placeholder="whsec_…" required autocomplete="off" />
               </label>
               <button type="submit" class="btn btn-primary">
                 ${icon("key", 14)}
                 <span>Save Secret</span>
               </button>
             </form>
-
-            <div style="display:flex;flex-wrap:wrap;gap:6px;">
-              ${["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"].map(
-                (name) =>
-                  `<button type="button" class="quick-chip mono" data-secret-preset="${escapeHtml(name)}">${escapeHtml(name)}</button>`
-              ).join("")}
-            </div>
           </div>
 
           ${
@@ -3252,10 +3999,10 @@ function renderShareAiTab(main: HTMLElement): void {
           }
         </section>
 
-        <!-- 5. Zero Lock-in Export -->
+        <!-- 3. Zero Lock-in Export -->
         <section class="card card-pad toolbar-row">
           <div>
-            <h2 class="card-title">5. Standalone App Export (.tar.gz)</h2>
+            <h2 class="card-title">3. Standalone App Export (.tar.gz)</h2>
             <p class="card-desc">Download your complete OpenResty/Lapis app, SQLite database, and Dockerfile anytime — zero lock-in.</p>
           </div>
           <button id="btn-download-tar" type="button" class="btn">
@@ -3347,166 +4094,6 @@ function renderShareAiTab(main: HTMLElement): void {
     }
   });
 
-  document.getElementById("ai-settings-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const adapter = (document.getElementById("ai-adapter-select") as HTMLSelectElement).value as AgentAdapterId;
-    const provider = (document.getElementById("ai-provider-select") as HTMLSelectElement).value as AgentConfig["provider"];
-    const builderModel = (document.getElementById("ai-builder-model") as HTMLInputElement).value.trim();
-    const guardModel = (document.getElementById("ai-guard-model") as HTMLInputElement).value.trim();
-    const ollamaBaseUrl = (document.getElementById("ai-ollama-url") as HTMLInputElement).value.trim() || undefined;
-    const customInput = (document.getElementById("ai-custom-url") as HTMLInputElement).value.trim();
-    const autoReviewEnabled = (document.getElementById("ai-auto-review") as HTMLInputElement).checked;
-    const autoHealEnabled = (document.getElementById("ai-auto-heal") as HTMLInputElement).checked;
-
-    try {
-      const res = await studioApi.saveSettings({
-        agentConfig: {
-          adapter,
-          provider,
-          builderModel: builderModel || agent.builderModel,
-          guardModel: guardModel || agent.guardModel,
-          ollamaBaseUrl,
-          customBaseUrl: customInput.startsWith("http") ? customInput : undefined,
-          customCommand: customInput && !customInput.startsWith("http") ? customInput : undefined,
-          autoReviewEnabled,
-          autoHealEnabled
-        }
-      });
-      b.config = res.config;
-      renderTopbar();
-      renderMainBody();
-      addToast("AI adapter & model configuration saved.", "success");
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "Failed to save AI configuration.", "danger");
-    }
-  });
-
-  document.getElementById("btn-open-cli-terminal-settings")?.addEventListener("click", () => {
-    openCliTerminal("agy-login");
-  });
-
-  document.getElementById("btn-agy-open-terminal")?.addEventListener("click", () => {
-    openCliTerminal(agyInstalled ? "agy-login" : "shell");
-  });
-
-  document.getElementById("btn-agy-install")?.addEventListener("click", async () => {
-    state.installingCliId = "antigravity";
-    renderMainBody();
-    try {
-      const res = await studioApi.installCliTool("antigravity");
-      if (res.cliTools) b.cliTools = res.cliTools;
-      await refreshAgyStatus();
-      addToast("Google Antigravity CLI (agy) installed! Now click Sign in with Antigravity Account.", "success");
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "Failed to install Antigravity CLI.", "danger");
-    } finally {
-      state.installingCliId = null;
-      renderMainBody();
-    }
-  });
-
-  document.getElementById("btn-agy-login-guided")?.addEventListener("click", () => {
-    state.agyLoginSessionId = null;
-    state.agyLoginUrl = null;
-    state.agyLoginOutput = "";
-    state.agyLoginError = null;
-    state.modal = { kind: "agy_login" };
-    renderModal();
-  });
-
-  document.getElementById("btn-agy-activate")?.addEventListener("click", async () => {
-    try {
-      const res = await studioApi.saveSettings({
-        agentConfig: {
-          ...agent,
-          adapter: "antigravity",
-          provider: "gemini",
-          builderModel: "antigravity-default",
-          guardModel: "antigravity-default"
-        }
-      });
-      b.config = res.config;
-      renderTopbar();
-      renderMainBody();
-      addToast("Switched active Studio AI to Google Antigravity CLI (agy).", "success");
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "Failed to activate agy.", "danger");
-    }
-  });
-
-  document.getElementById("btn-agy-logout")?.addEventListener("click", async () => {
-    try {
-      await studioApi.agyLogout();
-      await refreshAgyStatus();
-      addToast("Signed out of Antigravity CLI.", "info");
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "Failed to sign out.", "danger");
-    }
-  });
-
-  main.querySelectorAll<HTMLButtonElement>("[data-cli-terminal]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const preset = (btn.dataset.cliTerminal || "agy-login") as TerminalPresetId;
-      openCliTerminal(preset);
-    });
-  });
-
-  main.querySelectorAll<HTMLButtonElement>("[data-install-cli]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.dataset.installCli as CliToolStatus["id"];
-      state.installingCliId = id;
-      renderMainBody();
-      try {
-        const res = await studioApi.installCliTool(id);
-        if (res.cliTools) b.cliTools = res.cliTools;
-        else if (res.tool) {
-          b.cliTools = b.cliTools.map((t) => (t.id === res.tool!.id ? res.tool! : t));
-        }
-        if (id === "antigravity") {
-          await refreshAgyStatus();
-        }
-        addToast(res.message || `${id} is ready.`, "success");
-      } catch (err) {
-        addToast(err instanceof Error ? err.message : `Failed to install ${id}.`, "danger");
-      } finally {
-        state.installingCliId = null;
-        renderMainBody();
-      }
-    });
-  });
-
-  document.getElementById("budget-cap-slider")?.addEventListener("input", (e) => {
-    const val = Number((e.target as HTMLInputElement).value);
-    const readout = document.getElementById("budget-cap-readout");
-    if (readout) readout.textContent = `${formatUsd(val)} / day`;
-  });
-
-  document.getElementById("btn-save-budget")?.addEventListener("click", async () => {
-    const slider = document.getElementById("budget-cap-slider") as HTMLInputElement | null;
-    if (!slider) return;
-    const dailyBudgetUsd = Number(slider.value);
-    try {
-      const res = await studioApi.saveSettings({ dailyBudgetUsd });
-      b.config = res.config;
-      if (res.budget) b.budget = res.budget;
-      else b.budget.dailyCapUsd = dailyBudgetUsd;
-      renderTopbar();
-      renderMainBody();
-      addToast(`Daily budget cap set to ${formatUsd(dailyBudgetUsd)}.`, "success");
-    } catch (err) {
-      addToast(err instanceof Error ? err.message : "Failed to save budget cap.", "danger");
-    }
-  });
-
-  main.querySelectorAll<HTMLButtonElement>("[data-secret-preset]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      state.draftSecretName = btn.dataset.secretPreset ?? "";
-      const inp = document.getElementById("secret-name-input") as HTMLInputElement | null;
-      if (inp) inp.value = state.draftSecretName;
-      (document.getElementById("secret-value-input") as HTMLInputElement | null)?.focus();
-    });
-  });
-
   document.getElementById("secret-add-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = (document.getElementById("secret-name-input") as HTMLInputElement).value.trim();
@@ -3538,16 +4125,6 @@ function renderShareAiTab(main: HTMLElement): void {
         btn.disabled = false;
       }
     });
-  });
-
-  document.getElementById("btn-open-ai-profile-export")?.addEventListener("click", () => {
-    state.modal = { kind: "ai_profile", mode: "export", exportedText: "" };
-    renderModal();
-  });
-
-  document.getElementById("btn-open-ai-profile-import")?.addEventListener("click", () => {
-    state.modal = { kind: "ai_profile", mode: "import", exportedText: "" };
-    renderModal();
   });
 
   document.getElementById("btn-download-tar")?.addEventListener("click", async () => {

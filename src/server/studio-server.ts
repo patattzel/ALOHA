@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { join, resolve } from "node:path";
@@ -73,6 +73,7 @@ export interface StudioServerOptions {
   getStudioOriginUrl: () => string;
   allowedStudioUsers?: string[];
   allowedStudioGroups?: string[];
+  liveAppHandler?: express.Express;
   getOpenRestySocketsHealth: () => Promise<{ preview: boolean; live: boolean }>;
 }
 
@@ -122,25 +123,48 @@ interface AgyLoginSession {
   createdAt: number;
 }
 
+interface PersistentTerminalSession {
+  id: string;
+  title: string;
+  preset: TerminalPresetId;
+  handle: TerminalHandle;
+  scrollback: string;
+  lastUrl: string | null;
+  running: boolean;
+  exitCode: number | null;
+  createdAt: string;
+  subscribers: Set<WebSocket>;
+}
+
 export class StudioServer {
   private readonly app = express();
   private server: http.Server | null = null;
   private wss: WebSocketServer | null = null;
   private readonly wsClients = new Set<WebSocket>();
   private readonly wsTerminals = new Map<WebSocket, TerminalHandle>();
+  private readonly persistentTerminals = new Map<string, PersistentTerminalSession>();
   private readonly agyLoginSessions = new Map<string, AgyLoginSession>();
   private boundPort = 0;
 
   constructor(private readonly options: StudioServerOptions) {
     this.app.disable("x-powered-by");
-    this.app.use((_req, res, next) => {
-      res.setHeader("X-Frame-Options", "DENY");
-      res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+    this.app.use((req, res, next) => {
+      const p = req.path || "/";
+      const isStudioRoute =
+        p === "/_studio" ||
+        p.startsWith("/_studio/") ||
+        p.startsWith("/api/") ||
+        p.startsWith("/auth/") ||
+        p === "/health";
+      if (isStudioRoute) {
+        res.setHeader("X-Frame-Options", "DENY");
+        res.setHeader("Content-Security-Policy", "frame-ancestors 'none'");
+        res.setHeader("Referrer-Policy", "no-referrer");
+      }
       res.setHeader("X-Content-Type-Options", "nosniff");
-      res.setHeader("Referrer-Policy", "no-referrer");
       next();
     });
-    this.app.use(express.json({ limit: "4mb" }));
+    this.app.use(express.json({ limit: "12mb" }));
     this.setupRoutes();
   }
 
@@ -290,7 +314,10 @@ export class StudioServer {
       }
       try {
         const origin = this.options.getStudioOriginUrl();
-        const safeReturnTo = sanitizeRelativePath(req.query.returnTo);
+        const safeReturnTo =
+          typeof req.query.returnTo === "string" && req.query.returnTo.trim()
+            ? sanitizeRelativePath(req.query.returnTo)
+            : "/_studio";
         const { url, oidcStateCookie } = await this.options.studioAuth.createAuthorizationUrl({
           redirectUri: `${origin}/auth/callback`,
           returnTo: safeReturnTo
@@ -1385,9 +1412,179 @@ export class StudioServer {
       }
     });
 
-    // 9. Serve compiled Vite frontend
+    // 8b. Drag & Drop Image Upload for CLI Context + Agent Skills Manager + Persistent Terminals List
+    this.app.post("/api/workspace/upload-image", (req, res) => {
+      try {
+        const rawFilename = typeof req.body?.filename === "string" ? req.body.filename : "screenshot.png";
+        const mimeType = typeof req.body?.mimeType === "string" ? req.body.mimeType.toLowerCase() : "";
+        const dataBase64 = typeof req.body?.dataBase64 === "string" ? req.body.dataBase64 : "";
+        const extMap: Record<string, string> = {
+          "image/png": "png",
+          "image/jpeg": "jpg",
+          "image/jpg": "jpg",
+          "image/webp": "webp",
+          "image/gif": "gif"
+        };
+        const ext = extMap[mimeType];
+        if (!ext || !dataBase64) {
+          res.status(400).json({ error: "Only PNG, JPEG, WebP, or GIF images are supported." });
+          return;
+        }
+        const stripped = dataBase64.includes(",") ? dataBase64.slice(dataBase64.indexOf(",") + 1) : dataBase64;
+        const buf = Buffer.from(stripped, "base64");
+        if (buf.length === 0 || buf.length > 8 * 1024 * 1024) {
+          res.status(400).json({ error: "Image must be between 1 byte and 8 MB." });
+          return;
+        }
+        const baseSlug =
+          rawFilename
+            .replace(/\.[^.]+$/, "")
+            .toLowerCase()
+            .replace(/[^a-z0-9_-]+/g, "-")
+            .replace(/^-+|-+$/g, "")
+            .slice(0, 40) || "image";
+        const fileName = `${Date.now()}-${baseSlug}.${ext}`;
+        const uploadsRoot = join(this.options.timeMachine.options.appRepoDir, ".aloha-context", "uploads");
+        mkdirSync(uploadsRoot, { recursive: true, mode: 0o2770 });
+        const absPath = join(uploadsRoot, fileName);
+        writeFileSync(absPath, buf, { mode: 0o660 });
+        const relativePath = `.aloha-context/uploads/${fileName}`;
+        res.json({ ok: true, relativePath, bytes: buf.length });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/skills", (_req, res) => {
+      try {
+        const repoDir = this.options.timeMachine.options.appRepoDir;
+        const skillsRoot = join(repoDir, ".agents", "skills");
+        const skills: Array<{ slug: string; name: string; description: string; path: string }> = [];
+        if (existsSync(skillsRoot)) {
+          for (const entry of readdirSync(skillsRoot, { withFileTypes: true })) {
+            if (!entry.isDirectory()) continue;
+            const skillMd = join(skillsRoot, entry.name, "SKILL.md");
+            if (!existsSync(skillMd)) continue;
+            const content = readFileSync(skillMd, "utf8");
+            const nameMatch = content.match(/^name:\s*(.+)$/m);
+            const descMatch = content.match(/^description:\s*(.+)$/m);
+            skills.push({
+              slug: entry.name,
+              name: (nameMatch?.[1] || entry.name).trim().replace(/^['"]|['"]$/g, ""),
+              description: (descMatch?.[1] || "").trim().replace(/^['"]|['"]$/g, ""),
+              path: `.agents/skills/${entry.name}/SKILL.md`
+            });
+          }
+        }
+        const agentsMdPath = join(repoDir, "AGENTS.md");
+        const hasAgentsMd = existsSync(agentsMdPath);
+        res.json({ ok: true, skills, hasAgentsMd });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/skills/content", (req, res) => {
+      try {
+        const slug = typeof req.query.slug === "string" ? req.query.slug.trim() : "";
+        const repoDir = this.options.timeMachine.options.appRepoDir;
+        if (slug === "__agents__") {
+          const p = join(repoDir, "AGENTS.md");
+          res.json({ slug, path: "AGENTS.md", content: existsSync(p) ? readFileSync(p, "utf8") : "" });
+          return;
+        }
+        if (!/^[a-z0-9][a-z0-9_-]{0,48}$/.test(slug)) {
+          res.status(400).json({ error: "Invalid skill slug" });
+          return;
+        }
+        const p = join(repoDir, ".agents", "skills", slug, "SKILL.md");
+        if (!existsSync(p)) {
+          res.status(404).json({ error: "Skill not found" });
+          return;
+        }
+        res.json({ slug, path: `.agents/skills/${slug}/SKILL.md`, content: readFileSync(p, "utf8") });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.put("/api/skills", (req, res) => {
+      try {
+        const slug = typeof req.body?.slug === "string" ? req.body.slug.trim().toLowerCase() : "";
+        const content = typeof req.body?.content === "string" ? req.body.content : "";
+        const repoDir = this.options.timeMachine.options.appRepoDir;
+        if (slug === "__agents__") {
+          writeFileSync(join(repoDir, "AGENTS.md"), content, { encoding: "utf8", mode: 0o660 });
+          res.json({ ok: true, slug, path: "AGENTS.md" });
+          return;
+        }
+        if (!/^[a-z0-9][a-z0-9_-]{0,48}$/.test(slug)) {
+          res.status(400).json({ error: "Skill slug must be lowercase letters, numbers, dashes, or underscores." });
+          return;
+        }
+        const dir = join(repoDir, ".agents", "skills", slug);
+        mkdirSync(dir, { recursive: true, mode: 0o2770 });
+        writeFileSync(join(dir, "SKILL.md"), content, { encoding: "utf8", mode: 0o660 });
+        res.json({ ok: true, slug, path: `.agents/skills/${slug}/SKILL.md` });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.delete("/api/skills", (req, res) => {
+      try {
+        const slug = typeof req.body?.slug === "string" ? req.body.slug.trim().toLowerCase() : "";
+        if (!/^[a-z0-9][a-z0-9_-]{0,48}$/.test(slug)) {
+          res.status(400).json({ error: "Invalid skill slug" });
+          return;
+        }
+        const dir = join(this.options.timeMachine.options.appRepoDir, ".agents", "skills", slug);
+        if (existsSync(dir)) {
+          rmSync(dir, { recursive: true, force: true });
+        }
+        res.json({ ok: true });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.get("/api/terminals", (_req, res) => {
+      res.json({
+        ok: true,
+        sessions: this.listPersistentTerminals()
+      });
+    });
+
+    // 9. Serve compiled Vite Studio frontend under /_studio (WordPress-style single-URL architecture)
     const webDir = resolve(this.options.webDistDir);
     if (existsSync(webDir)) {
+      this.app.use("/_studio", express.static(webDir));
+      this.app.get(/^\/_studio(?:\/.*)?$/, (_req, res, next) => {
+        const indexHtml = join(webDir, "index.html");
+        if (existsSync(indexHtml)) {
+          res.type("html").send(readFileSync(indexHtml, "utf8"));
+          return;
+        }
+        next();
+      });
+    }
+
+    // 10. Serve the user's Live / Preview ALOHA Website at root / on the same domain!
+    if (this.options.liveAppHandler) {
+      this.app.use((req, res, next) => {
+        if (
+          req.path === "/_studio" ||
+          req.path.startsWith("/_studio/") ||
+          req.path.startsWith("/api/") ||
+          req.path.startsWith("/auth/") ||
+          req.path === "/health"
+        ) {
+          next();
+          return;
+        }
+        this.options.liveAppHandler!(req, res, next);
+      });
+    } else if (existsSync(webDir)) {
       this.app.use(express.static(webDir));
       this.app.use((req, res, next) => {
         if (req.method !== "GET" || req.path.startsWith("/api/") || req.path.startsWith("/auth/")) {
@@ -1433,6 +1630,13 @@ export class StudioServer {
           }
           this.wss.handleUpgrade(req, socket, head, (ws) => {
             this.wsClients.add(ws);
+            let attachedSessionId: string | null = null;
+            const detachPersistent = () => {
+              if (!attachedSessionId) return;
+              const sess = this.persistentTerminals.get(attachedSessionId);
+              if (sess) sess.subscribers.delete(ws);
+              attachedSessionId = null;
+            };
             const closeWsTerminal = () => {
               const existing = this.wsTerminals.get(ws);
               if (existing) {
@@ -1440,6 +1644,12 @@ export class StudioServer {
                 existing.close();
               }
             };
+            const sendWs = (payload: Record<string, unknown>) => {
+              if (ws.readyState === WebSocket.OPEN) {
+                ws.send(JSON.stringify(payload));
+              }
+            };
+
             ws.on("message", (raw) => {
               let msg: Record<string, unknown>;
               try {
@@ -1447,11 +1657,158 @@ export class StudioServer {
               } catch {
                 return;
               }
-              const sendWs = (payload: Record<string, unknown>) => {
-                if (ws.readyState === WebSocket.OPEN) {
-                  ws.send(JSON.stringify(payload));
+
+              if (msg.type === "terminal:list") {
+                sendWs({ type: "terminal:list", sessions: this.listPersistentTerminals() });
+                return;
+              }
+
+              if (msg.type === "terminal:attach") {
+                detachPersistent();
+                const requestedId =
+                  typeof msg.sessionId === "string" && /^[a-zA-Z0-9_-]{1,36}$/.test(msg.sessionId)
+                    ? msg.sessionId
+                    : "main";
+                const preset = (typeof msg.preset === "string" ? msg.preset : "shell") as TerminalPresetId;
+                const title = typeof msg.title === "string" && msg.title.trim() ? msg.title.trim().slice(0, 32) : "";
+                const cols = Math.min(240, Math.max(40, Number(msg.cols) || 100));
+                const rows = Math.min(80, Math.max(12, Number(msg.rows) || 28));
+
+                const existing = this.persistentTerminals.get(requestedId);
+                if (existing && existing.running) {
+                  existing.subscribers.add(ws);
+                  attachedSessionId = existing.id;
+                  existing.handle.resize(cols, rows);
+                  sendWs({
+                    type: "terminal:attached",
+                    sessionId: existing.id,
+                    title: existing.title,
+                    preset: existing.preset,
+                    running: existing.running,
+                    scrollback: existing.scrollback,
+                    url: existing.lastUrl,
+                    sessions: this.listPersistentTerminals()
+                  });
+                  return;
                 }
-              };
+
+                // If previous session exited, replace it cleanly
+                if (existing) {
+                  existing.handle.close();
+                  this.persistentTerminals.delete(requestedId);
+                }
+
+                const resolved = this.resolveTerminalPreset(preset);
+                if (!resolved.ok) {
+                  sendWs({ type: "terminal:error", sessionId: requestedId, error: resolved.error });
+                  return;
+                }
+
+                const session: PersistentTerminalSession = {
+                  id: requestedId,
+                  title: title || (requestedId === "main" ? "Shell" : resolved.label),
+                  preset,
+                  handle: { write() {}, resize() {}, close() {} },
+                  scrollback: "",
+                  lastUrl: null,
+                  running: true,
+                  exitCode: null,
+                  createdAt: new Date().toISOString(),
+                  subscribers: new Set([ws])
+                };
+
+                void this.options.runtimeBackend
+                  .openTerminal(
+                    {
+                      command: resolved.command,
+                      args: resolved.args,
+                      cwd: this.options.timeMachine.options.appRepoDir,
+                      env: {
+                        PATH: `${this.options.toolsDir}/bin:/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin`,
+                        TERM: "xterm-256color"
+                      },
+                      cols,
+                      rows
+                    },
+                    {
+                      onData: (chunk) => {
+                        session.scrollback = (session.scrollback + chunk).slice(-65_536);
+                        const foundUrl = extractOAuthUrl(session.scrollback.slice(-4096));
+                        if (foundUrl && foundUrl !== session.lastUrl) {
+                          session.lastUrl = foundUrl;
+                          for (const sub of session.subscribers) {
+                            if (sub.readyState === WebSocket.OPEN) {
+                              sub.send(JSON.stringify({ type: "terminal:url", sessionId: session.id, url: foundUrl }));
+                            }
+                          }
+                        }
+                        for (const sub of session.subscribers) {
+                          if (sub.readyState === WebSocket.OPEN) {
+                            sub.send(JSON.stringify({ type: "terminal:data", sessionId: session.id, data: chunk }));
+                          }
+                        }
+                      },
+                      onExit: (exitCode) => {
+                        session.running = false;
+                        session.exitCode = exitCode;
+                        for (const sub of session.subscribers) {
+                          if (sub.readyState === WebSocket.OPEN) {
+                            sub.send(JSON.stringify({ type: "terminal:exit", sessionId: session.id, exitCode }));
+                          }
+                        }
+                        this.broadcast({ type: "terminal:list", sessions: this.listPersistentTerminals() });
+                      },
+                      onError: (err) => {
+                        session.running = false;
+                        for (const sub of session.subscribers) {
+                          if (sub.readyState === WebSocket.OPEN) {
+                            sub.send(JSON.stringify({ type: "terminal:error", sessionId: session.id, error: err.message }));
+                          }
+                        }
+                      }
+                    }
+                  )
+                  .then((handle) => {
+                    session.handle = handle;
+                    this.persistentTerminals.set(session.id, session);
+                    attachedSessionId = session.id;
+                    sendWs({
+                      type: "terminal:attached",
+                      sessionId: session.id,
+                      title: session.title,
+                      preset: session.preset,
+                      running: session.running,
+                      scrollback: session.scrollback,
+                      url: session.lastUrl,
+                      sessions: this.listPersistentTerminals()
+                    });
+                    this.broadcast({ type: "terminal:list", sessions: this.listPersistentTerminals() });
+                  })
+                  .catch((err) => {
+                    sendWs({
+                      type: "terminal:error",
+                      sessionId: requestedId,
+                      error: err instanceof Error ? err.message : String(err)
+                    });
+                  });
+                return;
+              }
+
+              if (msg.type === "terminal:kill") {
+                const targetId = typeof msg.sessionId === "string" ? msg.sessionId : attachedSessionId;
+                if (targetId) {
+                  const sess = this.persistentTerminals.get(targetId);
+                  if (sess) {
+                    sess.running = false;
+                    sess.handle.close();
+                    this.persistentTerminals.delete(targetId);
+                    if (attachedSessionId === targetId) attachedSessionId = null;
+                    this.broadcast({ type: "terminal:list", sessions: this.listPersistentTerminals() });
+                  }
+                }
+                return;
+              }
+
               if (msg.type === "terminal:start") {
                 closeWsTerminal();
                 const preset = String(msg.preset ?? "agy-login") as TerminalPresetId;
@@ -1512,21 +1869,33 @@ export class StudioServer {
                     });
                   });
               } else if (msg.type === "terminal:input" && typeof msg.data === "string") {
-                this.wsTerminals.get(ws)?.write(msg.data);
+                const targetId = typeof msg.sessionId === "string" ? msg.sessionId : attachedSessionId;
+                if (targetId && this.persistentTerminals.has(targetId)) {
+                  this.persistentTerminals.get(targetId)?.handle.write(msg.data);
+                } else {
+                  this.wsTerminals.get(ws)?.write(msg.data);
+                }
               } else if (msg.type === "terminal:resize") {
                 const cols = Math.min(240, Math.max(40, Number(msg.cols) || 100));
                 const rows = Math.min(80, Math.max(12, Number(msg.rows) || 26));
-                this.wsTerminals.get(ws)?.resize(cols, rows);
+                const targetId = typeof msg.sessionId === "string" ? msg.sessionId : attachedSessionId;
+                if (targetId && this.persistentTerminals.has(targetId)) {
+                  this.persistentTerminals.get(targetId)?.handle.resize(cols, rows);
+                } else {
+                  this.wsTerminals.get(ws)?.resize(cols, rows);
+                }
               } else if (msg.type === "terminal:stop") {
                 closeWsTerminal();
                 sendWs({ type: "terminal:exit", exitCode: 0 });
               }
             });
             ws.on("close", () => {
+              detachPersistent();
               closeWsTerminal();
               this.wsClients.delete(ws);
             });
             ws.on("error", () => {
+              detachPersistent();
               closeWsTerminal();
               this.wsClients.delete(ws);
             });
@@ -1544,38 +1913,58 @@ export class StudioServer {
     return { port: this.boundPort };
   }
 
+  private listPersistentTerminals(): Array<{
+    id: string;
+    title: string;
+    preset: TerminalPresetId;
+    running: boolean;
+    createdAt: string;
+  }> {
+    return Array.from(this.persistentTerminals.values()).map((s) => ({
+      id: s.id,
+      title: s.title,
+      preset: s.preset,
+      running: s.running,
+      createdAt: s.createdAt
+    }));
+  }
+
   private resolveTerminalPreset(
     preset: TerminalPresetId
   ): { ok: true; command: string; args: string[]; label: string } | { ok: false; error: string } {
     if (preset === "shell") {
-      return { ok: true, command: "/bin/bash", args: ["-i"], label: "Agent Sandbox Shell (aloha-agent)" };
+      return { ok: true, command: "/bin/bash", args: ["-i"], label: "Shell" };
     }
     if (preset === "agy-login" || preset === "agy") {
       const bin = resolveCliBinary("antigravity", this.options.toolsDir).path;
       if (!bin) {
         return {
           ok: false,
-          error: "Antigravity CLI (agy) is not installed yet. Click Install agy first."
+          error: "Antigravity CLI (agy) is not installed yet. Click Install agy or run the installer in Shell."
         };
       }
       return preset === "agy-login"
-        ? { ok: true, command: bin, args: ["login", "--no-browser"], label: "agy login --no-browser" }
-        : { ok: true, command: bin, args: [], label: "Google Antigravity CLI (agy)" };
+        ? { ok: true, command: bin, args: ["login", "--no-browser"], label: "agy login" }
+        : { ok: true, command: bin, args: [], label: "agy" };
     }
     if (preset === "claude-code" || preset === "codex" || preset === "gemini" || preset === "opencode") {
       const bin = resolveCliBinary(preset, this.options.toolsDir).path;
       if (!bin) {
         return {
           ok: false,
-          error: `${preset} CLI is not installed yet. Install it in AI & Share first.`
+          error: `${preset} CLI is not installed yet. Install it via Quick Actions or directly in Shell.`
         };
       }
-      return { ok: true, command: bin, args: [], label: `${preset} CLI` };
+      return { ok: true, command: bin, args: [], label: preset };
     }
     return { ok: false, error: `Unknown terminal preset: ${preset}` };
   }
 
   async stop(): Promise<void> {
+    for (const sess of this.persistentTerminals.values()) {
+      sess.handle.close();
+    }
+    this.persistentTerminals.clear();
     for (const handle of this.wsTerminals.values()) {
       handle.close();
     }

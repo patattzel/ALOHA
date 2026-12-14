@@ -17,7 +17,11 @@ AGENT_GID=$(id -g aloha-agent 2>/dev/null || echo "${APP_GID}")
 install -d -m 0755 -o root -g root "${DATA_DIR}"
 install -d -m 0700 -o "${CLOUDRON_UID}" -g "${CLOUDRON_GID}" "${DATA_DIR}/studio" "${DATA_DIR}/studio/snapshots" "${DATA_DIR}/studio/app-repo.git"
 install -d -m 0755 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${DATA_DIR}/tools" "${DATA_DIR}/tools/bin"
-install -d -m 0700 -o "${AGENT_UID}" -g "${AGENT_GID}" "${DATA_DIR}/agent-home" "${DATA_DIR}/agent-home/.config" "${DATA_DIR}/agent-home/.local" "${DATA_DIR}/agent-home/.local/share"
+install -d -m 0700 -o "${AGENT_UID}" -g "${AGENT_GID}" "${DATA_DIR}/agent-home" "${DATA_DIR}/agent-home/.config" "${DATA_DIR}/agent-home/.local" "${DATA_DIR}/agent-home/.local/bin" "${DATA_DIR}/agent-home/.local/share" "${DATA_DIR}/agent-home/.gemini" "${DATA_DIR}/agent-home/.gemini/antigravity-cli"
+if [ ! -f "${DATA_DIR}/agent-home/.gemini/antigravity-cli/settings.json" ]; then
+  printf '{\n  "agentMode": "accept-edits"\n}\n' > "${DATA_DIR}/agent-home/.gemini/antigravity-cli/settings.json"
+  chmod 0600 "${DATA_DIR}/agent-home/.gemini/antigravity-cli/settings.json"
+fi
 install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${DATA_DIR}/app" "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
 install -d -m 2750 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${DATA_DIR}/app/published"
 

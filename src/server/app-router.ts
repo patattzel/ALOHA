@@ -286,6 +286,10 @@ export class AppRouterServer {
     return this.boundPort;
   }
 
+  getExpressApp(): express.Express {
+    return this.app;
+  }
+
   private checkIpRateLimit(bucket: string, ip: string, maxRequests: number, windowMs: number): boolean {
     const key = `${bucket}:${ip}`;
     const now = Date.now();
@@ -306,6 +310,23 @@ export class AppRouterServer {
   }
 
   private setupRoutes(): void {
+    // Allow studio owners opening "Live Site" in a new tab to clear any active preview cookie cleanly
+    this.app.use((req, res, next) => {
+      if (req.method === "GET" && req.query.__aloha_live === "1") {
+        const isHttps = this.options.studioAuth.detectHttps(req);
+        res.append(
+          "Set-Cookie",
+          `aloha_preview_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${isHttps ? "; Secure" : ""}`
+        );
+        const cleanUrl = new URL(req.originalUrl || "/", "http://localhost");
+        cleanUrl.searchParams.delete("__aloha_live");
+        const qs = cleanUrl.searchParams.toString();
+        res.redirect(302, `${cleanUrl.pathname}${qs ? `?${qs}` : ""}`);
+        return;
+      }
+      next();
+    });
+
     // 1. Capture frontend & HTMX runtime errors safely (requires Preview authorization + rate limit)
     this.app.post(
       "/__errors",

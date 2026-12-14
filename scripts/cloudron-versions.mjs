@@ -104,9 +104,6 @@ export function validatePublishedManifest(manifest, expectedVersion) {
       throw new Error(`CloudronVersions.json manifest field "${field}" must inline its content instead of "${value}".`);
     }
   }
-  if (!manifest.httpPorts?.LIVE_DOMAIN?.containerPort) {
-    throw new Error("CloudronManifest.json must declare httpPorts.LIVE_DOMAIN.containerPort.");
-  }
   if (!Array.isArray(manifest.tags) || manifest.tags.length === 0) {
     throw new Error("Cloudron Community App manifest requires a non-empty tags array.");
   }

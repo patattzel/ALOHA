@@ -1,16 +1,12 @@
-<sso>
-Sign in directly with your Cloudron account to open ALOHA Studio, connect your preferred AI CLI or API key (or import an encrypted AI Profile), and launch your first ALOHA site.
-</sso>
-<nosso>
-ALOHA Studio has local authentication enabled because Cloudron SSO was disabled during installation. Configure `ALOHA_DEV_AUTH` or reinstall with Cloudron SSO enabled for team login.
-</nosso>
+# Welcome to ALOHA Studio
 
-### Dual-Origin Setup
+Your single-URL ALOHA live web app and Kernbox-style CLI Studio are ready!
 
-- **ALOHA Studio (Primary Domain, Port 3000):** Protected control plane for building, restoring versions, inspecting tables/users/mail, and managing AI credentials.
-- **Live ALOHA App (`LIVE_DOMAIN`, Port 3001):** Isolated origin serving your live site and visitors with zero access to Studio OIDC cookies or secrets.
+- **Live Website:** `https://<your-app-domain>/`
+- **ALOHA Studio & CLI Workbench (Cloudron OIDC):** `https://<your-app-domain>/_studio`
 
-### Email & Internal AI Endpoints
-
-- Outgoing (`sendmail`) and incoming (`recvmail` -> `/_hooks/mail`) email work automatically once configured in Cloudron's app Email settings.
-- To connect a local Cloudron Ollama or LiteLLM instance, add its internal hostname under **Share & AI -> Allowed Internal Hosts** (or set `ALOHA_ALLOWED_INTERNAL_HOSTS` in Cloudron `env`).
+## Quick Start
+1. Open **`/_studio`** and sign in with your Cloudron account.
+2. In the left **Live Terminal**, install any AI CLI you prefer (`agy`, `claude`, `codex`, `gemini`, `opencode`) via 1-click Quick Actions or directly in the shell — your session stays alive in the background even if you close the browser.
+3. Click **Pick Element** on the right-hand Live Preview or **drag & drop a screenshot** into the terminal to reference it directly in your prompt.
+4. Click **Publish** in the topbar when you are ready — every edit is versioned with Code + SQLite Time Machine snapshots.

@@ -249,6 +249,21 @@ export interface SelfHealDrillResponse {
   cards?: ActivityCard[];
 }
 
+export interface TerminalSessionSummary {
+  id: string;
+  title: string;
+  preset: string;
+  running: boolean;
+  createdAt: string;
+}
+
+export interface SkillSummary {
+  slug: string;
+  name: string;
+  description: string;
+  path: string;
+}
+
 export type StudioWsConnectionState = "connecting" | "open" | "closed";
 
 export type StudioWsEvent =
@@ -267,10 +282,21 @@ export type StudioWsEvent =
   | { type: "run_end"; runId: string; status?: string; costUsd?: number; summary?: string }
   | { type: "bootstrap"; bootstrap: StudioBootstrapPayload }
   | { type: "terminal:started"; preset: string; label: string }
-  | { type: "terminal:data"; data: string }
-  | { type: "terminal:url"; url: string }
-  | { type: "terminal:exit"; exitCode: number }
-  | { type: "terminal:error"; error: string };
+  | {
+      type: "terminal:attached";
+      sessionId: string;
+      title: string;
+      preset: string;
+      running: boolean;
+      scrollback: string;
+      url: string | null;
+      sessions: TerminalSessionSummary[];
+    }
+  | { type: "terminal:list"; sessions: TerminalSessionSummary[] }
+  | { type: "terminal:data"; sessionId?: string; data: string }
+  | { type: "terminal:url"; sessionId?: string; url: string }
+  | { type: "terminal:exit"; sessionId?: string; exitCode: number }
+  | { type: "terminal:error"; sessionId?: string; error: string };
 
 function isRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === "object" && val !== null && !Array.isArray(val);
@@ -643,6 +669,43 @@ export const studioApi = {
     return requestJson("/api/cli/agy/logout", { method: "POST", body: JSON.stringify({}) });
   },
 
+  async uploadWorkspaceImage(payload: {
+    filename: string;
+    mimeType: string;
+    dataBase64: string;
+  }): Promise<{ ok: boolean; relativePath: string; bytes: number }> {
+    return requestJson("/api/workspace/upload-image", {
+      method: "POST",
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async listSkills(): Promise<{ ok: boolean; skills: SkillSummary[]; hasAgentsMd: boolean }> {
+    return requestJson("/api/skills");
+  },
+
+  async getSkillContent(slug: string): Promise<{ slug: string; path: string; content: string }> {
+    return requestJson(`/api/skills/content?slug=${encodeURIComponent(slug)}`);
+  },
+
+  async saveSkill(slug: string, content: string): Promise<{ ok: boolean; slug: string; path: string }> {
+    return requestJson("/api/skills", {
+      method: "PUT",
+      body: JSON.stringify({ slug, content })
+    });
+  },
+
+  async deleteSkill(slug: string): Promise<{ ok: boolean }> {
+    return requestJson("/api/skills", {
+      method: "DELETE",
+      body: JSON.stringify({ slug })
+    });
+  },
+
+  async listTerminals(): Promise<{ ok: boolean; sessions: TerminalSessionSummary[] }> {
+    return requestJson("/api/terminals");
+  },
+
   async listFiles(): Promise<AppFileEntry[]> {
     const raw = await requestJson<{ files?: Array<AppFileEntry | string> } | Array<AppFileEntry | string>>("/api/files");
     const list = Array.isArray(raw) ? raw : Array.isArray(raw.files) ? raw.files : [];
@@ -762,14 +825,46 @@ function normalizeWsEvent(raw: unknown): StudioWsEvent | null {
         preset: String(raw.preset ?? ""),
         label: String(raw.label ?? "")
       };
+    case "terminal:attached":
+      return {
+        type: "terminal:attached",
+        sessionId: String(raw.sessionId ?? "main"),
+        title: String(raw.title ?? "Shell"),
+        preset: String(raw.preset ?? "shell"),
+        running: Boolean(raw.running),
+        scrollback: String(raw.scrollback ?? ""),
+        url: typeof raw.url === "string" ? raw.url : null,
+        sessions: Array.isArray(raw.sessions) ? (raw.sessions as TerminalSessionSummary[]) : []
+      };
+    case "terminal:list":
+      return {
+        type: "terminal:list",
+        sessions: Array.isArray(raw.sessions) ? (raw.sessions as TerminalSessionSummary[]) : []
+      };
     case "terminal:data":
-      return { type: "terminal:data", data: String(raw.data ?? "") };
+      return {
+        type: "terminal:data",
+        sessionId: typeof raw.sessionId === "string" ? raw.sessionId : undefined,
+        data: String(raw.data ?? "")
+      };
     case "terminal:url":
-      return { type: "terminal:url", url: String(raw.url ?? "") };
+      return {
+        type: "terminal:url",
+        sessionId: typeof raw.sessionId === "string" ? raw.sessionId : undefined,
+        url: String(raw.url ?? "")
+      };
     case "terminal:exit":
-      return { type: "terminal:exit", exitCode: typeof raw.exitCode === "number" ? raw.exitCode : 0 };
+      return {
+        type: "terminal:exit",
+        sessionId: typeof raw.sessionId === "string" ? raw.sessionId : undefined,
+        exitCode: typeof raw.exitCode === "number" ? raw.exitCode : 0
+      };
     case "terminal:error":
-      return { type: "terminal:error", error: String(raw.error ?? "Terminal error") };
+      return {
+        type: "terminal:error",
+        sessionId: typeof raw.sessionId === "string" ? raw.sessionId : undefined,
+        error: String(raw.error ?? "Terminal error")
+      };
     default:
       return null;
   }

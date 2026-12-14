@@ -1,6 +1,6 @@
 import net from "node:net";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { chmodSync, chownSync, mkdirSync, rmSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
@@ -176,16 +176,37 @@ export class LauncherDaemon {
     }
     if (role === "agent") {
       const home = resolve(this.options.agentHome);
+      try {
+        const agyCfgDir = `${home}/.gemini/antigravity-cli`;
+        const agyCfgFile = `${agyCfgDir}/settings.json`;
+        if (!existsSync(agyCfgFile)) {
+          mkdirSync(agyCfgDir, { recursive: true, mode: 0o700 });
+          writeFileSync(agyCfgFile, JSON.stringify({ agentMode: "accept-edits" }, null, 2) + "\n", {
+            encoding: "utf8",
+            mode: 0o600
+          });
+          if (this.options.useSetpriv) {
+            chownSync(`${home}/.gemini`, this.options.agentUid, this.options.agentGid);
+            chownSync(agyCfgDir, this.options.agentUid, this.options.agentGid);
+            chownSync(agyCfgFile, this.options.agentUid, this.options.agentGid);
+          }
+        }
+      } catch {
+        // best-effort pre-seed; never block agent spawn
+      }
       allowed.HOME = home;
       allowed.XDG_CONFIG_HOME = `${home}/.config`;
       allowed.XDG_DATA_HOME = `${home}/.local/share`;
       allowed.XDG_CACHE_HOME = "/tmp/aloha-agent-cache";
+      allowed.NPM_CONFIG_PREFIX = `${home}/.local`;
+      allowed.NPM_CONFIG_CACHE = "/tmp/aloha-agent-cache/npm";
       allowed.TERM = allowed.TERM || "xterm-256color";
+      allowed.PATH = `${home}/.local/bin:${resolve(this.options.toolsRoot)}/bin:/usr/local/node-24/bin:/usr/local/openresty/bin:/usr/local/bin:/usr/bin:/bin`;
     } else {
       allowed.HOME = this.options.allowedAppRoot;
+      allowed.PATH = `${resolve(this.options.toolsRoot)}/bin:/usr/local/node-24/bin:/usr/local/openresty/bin:/usr/local/bin:/usr/bin:/bin`;
     }
     allowed.TMPDIR = "/tmp";
-    allowed.PATH = `${resolve(this.options.toolsRoot)}/bin:/usr/local/node-24/bin:/usr/local/openresty/bin:/usr/local/bin:/usr/bin:/bin`;
     return allowed;
   }
 

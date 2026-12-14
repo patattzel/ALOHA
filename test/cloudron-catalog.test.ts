@@ -20,7 +20,6 @@ test("CloudronManifest.json passes community app verification", async () => {
   const manifest = JSON.parse(readFileSync(join(ROOT_DIR, "CloudronManifest.json"), "utf8"));
   assert.equal(manifest.minBoxVersion, "10.0.0");
   assert.equal(manifest.httpPort, 3000);
-  assert.equal(manifest.httpPorts.LIVE_DOMAIN.containerPort, 3001);
   assert.ok(manifest.addons.oidc);
   assert.ok(manifest.addons.sendmail);
   assert.ok(manifest.addons.recvmail);

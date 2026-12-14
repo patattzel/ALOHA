@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import http from "node:http";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -452,6 +452,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       getStudioOriginUrl: () => studioOriginResolved,
       allowedStudioUsers,
       allowedStudioGroups,
+      liveAppHandler: appRouter.getExpressApp(),
       getOpenRestySocketsHealth: async () => ({
         preview: await probeUnixHealth(previewSocketPath),
         live: await probeUnixHealth(liveSocketPath)
@@ -462,6 +463,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
 
     if (!env.CLOUDRON_APP_ORIGIN) {
       studioOriginResolved = `http://127.0.0.1:${studioStarted.port}`;
+    } else if (!env.LIVE_DOMAIN) {
+      liveOriginResolved = env.CLOUDRON_APP_ORIGIN;
     }
     const latestCfg = getSiteConfig();
     latestCfg.studioOriginUrl = studioOriginResolved;
@@ -470,6 +473,45 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
 
     mailService.startImapPolling(previewSocketPath, 30_000);
     startedMailPolling = true;
+
+    let repoWatcher: FSWatcher | null = null;
+    let reloadDebounce: NodeJS.Timeout | null = null;
+    try {
+      repoWatcher = watch(appRepoDir, { recursive: true }, (_eventType, filename) => {
+        const name = typeof filename === "string" ? filename : "";
+        if (
+          !name ||
+          name.startsWith(".git") ||
+          name.startsWith(".aloha-context") ||
+          name.startsWith(".agents") ||
+          name.endsWith("~") ||
+          name.endsWith(".swp") ||
+          name.endsWith(".tmp")
+        ) {
+          return;
+        }
+        if (reloadDebounce) clearTimeout(reloadDebounce);
+        reloadDebounce = setTimeout(() => {
+          reloadDebounce = null;
+          studioServerRef?.broadcast({ type: "preview_reload" });
+        }, 450);
+        reloadDebounce.unref?.();
+      });
+    } catch {
+      // ignore if recursive watch unsupported
+    }
+
+    const stopAll = async () => {
+      if (reloadDebounce) {
+        clearTimeout(reloadDebounce);
+        reloadDebounce = null;
+      }
+      if (repoWatcher) {
+        repoWatcher.close();
+        repoWatcher = null;
+      }
+      await stopPartial();
+    };
 
     return {
       studioUrl: studioOriginResolved,
@@ -490,7 +532,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       openresty,
       appRouter,
       studioServer,
-      stop: stopPartial
+      stop: stopAll
     };
   } catch (err) {
     await stopPartial();

@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 
 export default defineConfig({
   root: resolve(__dirname, "src/web"),
-  base: "/",
+  base: "/_studio/",
   build: {
     outDir: resolve(__dirname, "dist/web"),
     emptyOutDir: true,

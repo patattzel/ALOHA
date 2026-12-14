@@ -75,6 +75,14 @@ export function resolveCliBinary(
   const def = CLI_DEFINITIONS.find((d) => d.id === id);
   if (!def) return { path: null, source: "missing" };
 
+  const agentHome = process.env.ALOHA_AGENT_HOME;
+  if (agentHome) {
+    const agentBin = join(agentHome, ".local", "bin", def.binaryName);
+    if (existsSync(agentBin)) {
+      return { path: agentBin, source: "studio-tools" };
+    }
+  }
+
   const localCandidate = join(toolsDir, "bin", def.binaryName);
   if (existsSync(localCandidate)) {
     return { path: localCandidate, source: "studio-tools" };
