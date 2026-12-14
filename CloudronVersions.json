@@ -339,6 +339,69 @@
       "creationDate": "Mon, 14 Dec 2026 22:48:49 GMT",
       "ts": "Mon, 14 Dec 2026 22:48:49 GMT",
       "publishState": "published"
+    },
+    "0.3.2": {
+      "manifest": {
+        "id": "org.alohastudio.cloudronapp",
+        "title": "ALOHA Studio",
+        "author": "ALOHA Studio Contributors",
+        "tagline": "Build & host self-healing live OpenResty/Lapis/HTMX web apps with your favorite AI CLI",
+        "description": "ALOHA Studio brings André Staltz's **ALOHA Stack** (Agents, Lapis/Lua, OpenResty, HTMX, Alpine.js) to Cloudron 10+ as a calm, no-jargon workspace for building and hosting live web apps—including full multi-page apps with user login, RBAC, password resets, and email workflows.\n\n### Highlights\n\n- **1 ALOHA Site = 1 Cloudron Installation:** Native Cloudron backups, staging clones, dedicated `sendmail` & `recvmail` mailboxes, and SQLite WAL or PostgreSQL 18 per site.\n- **Defense-in-Depth Security:** Dual-origin isolation (`httpPort` 3000 Studio with Cloudron OIDC vs. `httpPorts` 3001 Live App), 2-user container separation (`cloudron` vs. `aloha-app` with `--no-new-privs`), Credential-Injecting LLM Proxy with daily spend caps, SSRF outbound proxy, and a < 20 ms Pre-Serve Lua Gate.\n- **Complex Sites Out of the Box:** Built-in `aloha.auth` (registration, `scrypt` passwords, HTTP-only sessions, CSRF protection, password resets, magic links, admin/member roles), `aloha.mail`, `aloha.http`, `aloha.cron`, and `aloha.storage`.\n- **Bring Your Own LLM CLI:** OpenCode pre-installed, 1-click installer for Claude Code, Codex CLI, and Gemini CLI, ACP JSON-RPC support, plus built-in Direct Provider / Cloudron Ollama support.\n- **Code + DB Time Machine & Appearance Studio:** 2-way restore (*Design & Features Only* vs. *Full incl. Data*), zero-cost CSS token presets, Click-to-Edit inspector, and hardened self-healing with a 3-attempt circuit breaker.",
+        "changelog": "- **Prevent Premature Auto-Rollback During Active CLI Edits:** Errors from the Studio Preview (`openresty-preview` / preview-authenticated requests) and errors occurring within 90 seconds of active workspace file edits are now recorded passively (`observeOnly`) in the **Heal Log** drawer without triggering destructive auto-rollback, so `agy` and other CLIs can finish multi-file edits uninterrupted. Also prevented concurrent overlapping self-heal attempts and increased preview auto-reload debounce to 900 ms.",
+        "postInstallMessage": "# Welcome to ALOHA Studio\n\nYour single-URL ALOHA live web app and Kernbox-style CLI Studio are ready!\n\n- **Live Website:** `https://<your-app-domain>/`\n- **ALOHA Studio & CLI Workbench (Cloudron OIDC):** `https://<your-app-domain>/_studio`\n\n## Quick Start\n1. Open **`/_studio`** and sign in with your Cloudron account.\n2. In the left **Live Terminal**, install any AI CLI you prefer (`agy`, `claude`, `codex`, `gemini`, `opencode`) via 1-click Quick Actions or directly in the shell — your session stays alive in the background even if you close the browser.\n3. Click **Pick Element** on the right-hand Live Preview or **drag & drop a screenshot** into the terminal to reference it directly in your prompt.\n4. Click **Publish** in the topbar when you are ready — every edit is versioned with Code + SQLite Time Machine snapshots.",
+        "version": "0.3.2",
+        "manifestVersion": 2,
+        "minBoxVersion": "10.0.0",
+        "httpPort": 3000,
+        "healthCheckPath": "/health",
+        "memoryLimit": 1073741824,
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA/9ccdaa744e98c0fee743e501acd9ffc9ad56d8da/logo.png",
+        "mediaLinks": [
+          "https://raw.githubusercontent.com/patattzel/ALOHA/9ccdaa744e98c0fee743e501acd9ffc9ad56d8da/logo.png"
+        ],
+        "addons": {
+          "localstorage": {
+            "sqlite": {
+              "paths": [
+                "/app/data/studio/events.db",
+                "/app/data/app/data/app.db"
+              ]
+            }
+          },
+          "oidc": {
+            "loginRedirectUri": "/auth/callback",
+            "logoutRedirectUri": "/"
+          },
+          "sendmail": {
+            "optional": true,
+            "supportsDisplayName": true
+          },
+          "recvmail": {},
+          "postgresql": {
+            "optional": true
+          }
+        },
+        "tags": [
+          "ai",
+          "nocode",
+          "aloha",
+          "openresty",
+          "lapis",
+          "htmx",
+          "agents"
+        ],
+        "website": "https://github.com/patattzel/ALOHA",
+        "documentationUrl": "https://github.com/patattzel/ALOHA#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA/tree/9ccdaa744e98c0fee743e501acd9ffc9ad56d8da",
+        "packagerName": "patattzel",
+        "packagerUrl": "https://github.com/patattzel",
+        "contactEmail": "patattzel@users.noreply.github.com",
+        "dockerImage": "ghcr.io/patattzel/aloha-studio@sha256:62f86ef7c118a78ea6f75f5234d7186e061edce49d6fd9cfbb1ff30497a65521"
+      },
+      "creationDate": "Mon, 14 Dec 2026 22:56:16 GMT",
+      "ts": "Mon, 14 Dec 2026 22:56:16 GMT",
+      "publishState": "published"
     }
   }
 }
