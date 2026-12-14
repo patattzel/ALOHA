@@ -1376,6 +1376,20 @@ function renderTopbar(): void {
     renderTopbar();
   });
 
+  document.getElementById("btn-health-resolve")?.addEventListener("click", async () => {
+    try {
+      const res = await studioApi.resolveErrors();
+      if (state.bootstrap) state.bootstrap.health = res.health;
+      state.errorEvents = state.errorEvents.map((e) => ({ ...e, circuitState: "healed", attemptCount: 0 }));
+      state.healthPopoverOpen = false;
+      renderTopbar();
+      if (state.healDrawerOpen) renderSideDrawer();
+      addToast("Marked all errors as resolved.", "success");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Failed to resolve errors.", "danger");
+    }
+  });
+
   document.getElementById("btn-health-fix-chat")?.addEventListener("click", () => {
     state.healthPopoverOpen = false;
     switchPrimaryTab("design");
@@ -1426,6 +1440,7 @@ function renderTopbar(): void {
 
 function renderHealthPopoverHtml(health: HealthStatus): string {
   const tripped = health.circuitTrippedFingerprints ?? [];
+  const hasOpenIssues = health.openErrorsCount > 0 || tripped.length > 0 || health.state === "rolled_back" || health.state === "error";
   const healCards = (state.bootstrap?.cards ?? [])
     .filter((c) => c.kind === "heal" || c.kind === "rollback" || c.kind === "error" || c.kind === "gate")
     .slice(-3)
@@ -1477,17 +1492,17 @@ function renderHealthPopoverHtml(health: HealthStatus): string {
           ? `<div style="font-size:11.5px;color:var(--danger);">Circuit breaker paused auto-heal for: <code class="mono">${escapeHtml(tripped.join(", "))}</code></div>`
           : ""
       }
-      <div style="display:flex;gap:6px;padding-top:4px;">
+      <div style="display:flex;flex-wrap:wrap;gap:6px;padding-top:4px;">
         <button id="btn-health-open-log" class="btn btn-primary btn-sm" style="flex:1;">
           ${icon("heart-pulse", 13)}
           <span>Self-Healing Log</span>
         </button>
         ${
-          tripped.length > 0 || health.state === "rolled_back" || health.state === "error"
+          hasOpenIssues
             ? `
-          <button id="btn-health-fix-chat" class="btn btn-sm">
-            ${icon("terminal", 13)}
-            <span>Fix in Shell</span>
+          <button id="btn-health-resolve" class="btn btn-sm" title="Dismiss resolved errors and reset status to All good">
+            ${icon("check", 13)}
+            <span>Mark Resolved</span>
           </button>
         `
             : ""
@@ -2559,7 +2574,8 @@ function renderHealDrawer(root: HTMLElement): void {
     .filter((c) => c.kind === "heal" || c.kind === "rollback" || c.kind === "error" || c.kind === "gate" || c.kind === "review")
     .slice(-25)
     .reverse();
-  const errors = state.errorEvents.slice(0, 20);
+  const errors = state.errorEvents.filter((e) => e.circuitState !== "healed").slice(0, 20);
+  const hasOpenIssues = health.openErrorsCount > 0 || tripped.length > 0 || health.state === "rolled_back" || health.state === "error";
   const recentLogs = state.cliLogs.slice(-120).join("\n");
 
   root.innerHTML = `
@@ -2594,6 +2610,18 @@ function renderHealDrawer(root: HTMLElement): void {
                 ? `<div class="pill pill-danger">Circuit breaker active: <code class="mono">${escapeHtml(tripped.join(", "))}</code></div>`
                 : ""
             }
+            ${
+              hasOpenIssues
+                ? `
+              <div style="padding-top:4px;">
+                <button id="btn-heal-resolve-all" type="button" class="btn btn-primary btn-sm">
+                  ${icon("check", 13)}
+                  <span>Mark All Resolved</span>
+                </button>
+              </div>
+            `
+                : ""
+            }
           </div>
 
           <div style="display:flex;flex-direction:column;gap:8px;">
@@ -2624,7 +2652,7 @@ function renderHealDrawer(root: HTMLElement): void {
             errors.length > 0
               ? `
             <div style="display:flex;flex-direction:column;gap:8px;">
-              <div style="font-size:11.5px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;letter-spacing:0.04em;">Captured Runtime Errors (${escapeHtml(errors.length)})</div>
+              <div style="font-size:11.5px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;letter-spacing:0.04em;">Open Runtime Errors (${escapeHtml(errors.length)})</div>
               ${errors
                 .map(
                   (err) => `
@@ -2668,6 +2696,19 @@ function renderHealDrawer(root: HTMLElement): void {
   });
   document.getElementById("btn-close-side-drawer")?.addEventListener("click", () => openSideDrawer(null));
   document.getElementById("btn-heal-close-bottom")?.addEventListener("click", () => openSideDrawer(null));
+
+  document.getElementById("btn-heal-resolve-all")?.addEventListener("click", async () => {
+    try {
+      const res = await studioApi.resolveErrors();
+      if (state.bootstrap) state.bootstrap.health = res.health;
+      state.errorEvents = state.errorEvents.map((e) => ({ ...e, circuitState: "healed", attemptCount: 0 }));
+      renderTopbar();
+      renderSideDrawer();
+      addToast("Marked all errors as resolved.", "success");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Failed to resolve errors.", "danger");
+    }
+  });
 
   root.querySelectorAll<HTMLButtonElement>("[data-heal-send-err]").forEach((btn) => {
     btn.addEventListener("click", () => {

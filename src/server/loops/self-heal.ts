@@ -124,6 +124,11 @@ export class SelfHealService {
     return health;
   }
 
+  async resolveAllErrors(): Promise<HealthStatus> {
+    this.deps.eventsDb.resetTrippedCircuits();
+    return await this.broadcastHealth();
+  }
+
   async reportError(input: IncomingErrorReport): Promise<{
     event: ErrorEventRecord;
     healed: boolean;

@@ -266,7 +266,7 @@ http {
       alias ${appRoot}/static/;
       disable_symlinks on from=${appRoot};
       access_log off;
-      expires 10m;
+      ${cfg.codeCache === "off" ? 'expires off;\n      add_header Cache-Control "no-store, no-cache, must-revalidate" always;' : "expires 10m;"}
     }
 
     location /uploads/ {

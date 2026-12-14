@@ -706,6 +706,13 @@ export const studioApi = {
     return requestJson("/api/terminals");
   },
 
+  async resolveErrors(): Promise<{ ok: boolean; health: HealthStatus }> {
+    return requestJson("/api/errors/resolve", {
+      method: "POST",
+      body: JSON.stringify({})
+    });
+  },
+
   async listFiles(): Promise<AppFileEntry[]> {
     const raw = await requestJson<{ files?: Array<AppFileEntry | string> } | Array<AppFileEntry | string>>("/api/files");
     const list = Array.isArray(raw) ? raw : Array.isArray(raw.files) ? raw.files : [];

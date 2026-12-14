@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.4] - 2026-12-14
+
+- **Auto-Resolve Errors & 1-Click "Mark Resolved":** Open and tripped error alerts now automatically clear when the Preview probe returns HTTP `< 500` after an edit, and both the Health Popover and **Heal Log** drawer now include a 1-click **Mark Resolved** button (`POST /api/errors/resolve`).
+- **Instant CSS/JS Updates in Preview (No 10-Minute Cache):** Disabled `/static/` browser caching (`Cache-Control: no-store`) on `openresty-preview` so stylesheet and script edits appear immediately without manual cache-busting query params.
+
 ## [0.3.3] - 2026-12-14
 
 - **Zero-500 Preview Auto-Reload Gate:** Before broadcasting `preview_reload` after file edits, Studio now probes `preview.sock` (`GET /`) and only refreshes the preview iframe when the app returns HTTP `< 500`, keeping the last working preview calmly visible while your AI CLI finishes multi-file edits.

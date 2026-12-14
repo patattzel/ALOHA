@@ -665,6 +665,15 @@ export class StudioServer {
       }
     });
 
+    this.app.post("/api/errors/resolve", async (_req, res) => {
+      try {
+        const health = await this.options.selfHeal.resolveAllErrors();
+        res.json({ ok: true, health });
+      } catch (err) {
+        res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
     this.app.post("/api/publish", async (req, res) => {
       try {
         const config = this.options.getSiteConfig();

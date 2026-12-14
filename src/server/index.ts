@@ -521,6 +521,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
             (probeRes) => {
               probeRes.resume();
               if ((probeRes.statusCode ?? 500) < 500) {
+                void selfHeal.resolveAllErrors().catch(() => undefined);
                 studioServerRef?.broadcast({ type: "preview_reload" });
               }
             }
