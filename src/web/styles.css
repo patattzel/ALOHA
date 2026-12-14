@@ -2441,25 +2441,38 @@ a:hover {
 
 .terminal-screen {
   flex: 1;
-  min-height: 220px;
-  margin: 0;
-  padding: 14px 16px;
+  min-height: 260px;
+  padding: 8px 10px;
   background: #141311;
   color: #f3efe6;
-  font-family: var(--font-mono);
-  font-size: 12.5px;
-  line-height: 1.5;
-  overflow-y: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-  outline: none;
+  overflow: hidden;
+  position: relative;
+}
+
+.terminal-screen .xterm {
+  height: 100%;
+  width: 100%;
+}
+
+.terminal-screen .xterm-viewport {
+  overflow-y: auto !important;
+}
+
+.terminal-keys-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 7px 14px;
+  background: var(--bg);
+  border-top: 1px solid var(--border);
 }
 
 .terminal-input-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 14px;
+  padding: 8px 14px;
   background: var(--surface);
   border-top: 1px solid var(--border);
 }

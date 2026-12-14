@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.2.1] - 2026-12-14
+
+- **Full Interactive `xterm.js` TUI Terminal:** Upgraded the Kernbox CLI Terminal modal from a plain `<pre>` buffer to a real `@xterm/xterm` + `@xterm/addon-fit` VT100/256-color terminal with direct keyboard input (`↑`/`↓`/`←`/`→`, `Enter`, `Space`, `Tab`, `Esc`, `Ctrl+C`), automatic PTY resize, and a quick-key navigation bar so full-screen CLI TUIs (`agy`, `claude`, `codex`, `gemini`, `opencode`) work seamlessly.
+- **Accurate OAuth URL Detection:** Tightened `extractOAuthUrl` so Terms of Service and Privacy Policy links (such as `https://antigravity.google/terms`) are no longer falsely flagged as sign-in URLs.
+
 ## [0.2.0] - 2026-12-14
 
 - **Google Antigravity CLI (`agy`) First-Class Support (Stage 1):** 1-click installation via official `install.sh --dir`, guided headless OAuth sign-in (`agy login --no-browser` URL + code dialog), live status check (`agy login --status`), and native `agy acp` agent execution using your Antigravity account.

@@ -1,6 +1,6 @@
 {
   "name": "aloha-studio",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "ALOHA Studio for Cloudron 10+ — Build, host, and self-heal zero-build OpenResty/Lapis/HTMX/Alpine.js web apps with your favorite AI CLI",
   "license": "MIT",
   "type": "module",
@@ -30,6 +30,8 @@
     "cloudron:changelog": "node scripts/cloudron-versions.mjs --changelog"
   },
   "dependencies": {
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "express": "^5.1.0",
     "jose": "^6.0.10",
     "ws": "^8.18.1"

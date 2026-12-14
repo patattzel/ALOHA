@@ -7,6 +7,9 @@ import {
   type StudioWsConnectionState,
   type StudioWsEvent
 } from "./api.js";
+import { Terminal as XTerm } from "@xterm/xterm";
+import { FitAddon } from "@xterm/addon-fit";
+import "@xterm/xterm/css/xterm.css";
 import { icon, type IconName } from "./icons.js";
 import {
   THEME_PRESETS,
@@ -695,39 +698,81 @@ function handleWsEvent(event: StudioWsEvent): void {
       state.terminalRunning = true;
       state.terminalLabel = event.label || event.preset;
       state.terminalError = null;
-      if (state.modal.kind === "cli_terminal") renderModal();
+      updateTerminalChromeInPlace();
+      if (activeXterm) activeXterm.focus();
       break;
     case "terminal:data": {
-      const cleanChunk = event.data
-        .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "")
-        .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "")
-        .replace(/\r\n/g, "\n")
-        .replace(/\r/g, "\n");
-      state.terminalOutput = (state.terminalOutput + cleanChunk).slice(-48_000);
-      const screen = document.getElementById("cli-terminal-screen");
-      if (screen) {
-        screen.textContent = state.terminalOutput;
-        screen.scrollTop = screen.scrollHeight;
+      if (activeXterm) {
+        activeXterm.write(event.data);
+      } else {
+        state.terminalOutput = (state.terminalOutput + event.data).slice(-48_000);
       }
       break;
     }
     case "terminal:url":
       state.terminalUrl = event.url;
-      if (state.modal.kind === "cli_terminal") renderModal();
+      updateTerminalChromeInPlace();
       break;
     case "terminal:exit":
       state.terminalRunning = false;
-      state.terminalOutput += `\n[Process exited with code ${event.exitCode}]\n`;
-      if (state.modal.kind === "cli_terminal") renderModal();
+      if (activeXterm) {
+        activeXterm.writeln(`\r\n\x1b[90m[Process exited with code ${event.exitCode}]\x1b[0m`);
+      }
+      updateTerminalChromeInPlace();
       void refreshAgyStatus();
       break;
     case "terminal:error":
       state.terminalRunning = false;
       state.terminalError = event.error;
-      state.terminalOutput += `\n[Error] ${event.error}\n`;
-      if (state.modal.kind === "cli_terminal") renderModal();
+      if (activeXterm) {
+        activeXterm.writeln(`\r\n\x1b[31m[Error] ${event.error}\x1b[0m`);
+      }
+      updateTerminalChromeInPlace();
       break;
   }
+}
+
+let activeXterm: XTerm | null = null;
+let activeFitAddon: FitAddon | null = null;
+let activeTermResizeObserver: ResizeObserver | null = null;
+
+function disposeXterm(): void {
+  if (activeTermResizeObserver) {
+    activeTermResizeObserver.disconnect();
+    activeTermResizeObserver = null;
+  }
+  if (activeXterm) {
+    activeXterm.dispose();
+    activeXterm = null;
+  }
+  activeFitAddon = null;
+}
+
+function updateTerminalChromeInPlace(): void {
+  const statusEl = document.getElementById("cli-terminal-status");
+  if (statusEl) {
+    statusEl.className = `pill ${state.terminalRunning ? "pill-success" : ""}`;
+    statusEl.textContent = state.terminalRunning ? "Running" : "Stopped";
+  }
+  const urlWrap = document.getElementById("cli-terminal-url-slot");
+  if (urlWrap) {
+    const safeDetectedUrl = state.terminalUrl ? safeUrl(state.terminalUrl, "") : "";
+    urlWrap.innerHTML = safeDetectedUrl
+      ? `
+        <div class="terminal-url-banner">
+          <span style="font-weight:500;">Sign-in URL detected:</span>
+          <a href="${escapeHtml(safeDetectedUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+            ${icon("external-link", 12)}
+            <span>Open in Browser</span>
+          </a>
+        </div>
+      `
+      : "";
+  }
+  document.querySelectorAll<HTMLButtonElement>("[data-term-preset]").forEach((btn) => {
+    const isCurrent = btn.dataset.termPreset === state.terminalPreset;
+    btn.classList.toggle("btn-primary", isCurrent);
+  });
 }
 
 async function refreshAgyStatus(): Promise<void> {
@@ -757,24 +802,31 @@ function openCliTerminal(preset: TerminalPresetId = "agy-login"): void {
 
 function startCliTerminalPreset(preset: TerminalPresetId): void {
   state.terminalPreset = preset;
-  state.terminalOutput = `Starting ${preset} in isolated aloha-agent sandbox…\n`;
+  state.terminalOutput = "";
   state.terminalUrl = null;
   state.terminalError = null;
   state.terminalRunning = false;
   if (state.modal.kind === "cli_terminal") {
     state.modal = { kind: "cli_terminal", preset };
-    renderModal();
   }
-  const sent = wsClient?.send({ type: "terminal:start", preset, cols: 100, rows: 26 });
-  if (!sent) {
-    state.terminalError = "WebSocket is still connecting. Please wait a second and click Restart.";
-    if (state.modal.kind === "cli_terminal") renderModal();
+  if (activeXterm) {
+    activeXterm.reset();
+    activeXterm.writeln(`\x1b[90mStarting ${preset} in isolated aloha-agent sandbox (UID 2001)…\x1b[0m`);
+    activeXterm.focus();
+  }
+  updateTerminalChromeInPlace();
+  const cols = activeXterm?.cols || 100;
+  const rows = activeXterm?.rows || 26;
+  const sent = wsClient?.send({ type: "terminal:start", preset, cols, rows });
+  if (!sent && activeXterm) {
+    activeXterm.writeln("\x1b[33mWebSocket is still connecting. Click Restart in a moment.\x1b[0m");
   }
 }
 
 function stopCliTerminal(): void {
   wsClient?.send({ type: "terminal:stop" });
   state.terminalRunning = false;
+  disposeXterm();
 }
 
 // ==================== TOP-LEVEL RENDER ORCHESTRATION ====================
@@ -4617,7 +4669,14 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
     { id: "opencode", label: "opencode" },
     { id: "shell", label: "bash (sandbox)" }
   ];
-  const safeDetectedUrl = state.terminalUrl ? safeUrl(state.terminalUrl, "") : "";
+
+  // If xterm is already mounted in the modal, just update chrome in place
+  if (activeXterm && document.getElementById("cli-terminal-screen")) {
+    updateTerminalChromeInPlace();
+    return;
+  }
+
+  disposeXterm();
 
   root.innerHTML = `
     <div id="modal-backdrop" class="modal-backdrop">
@@ -4628,14 +4687,13 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
             <div style="min-width:0;">
               <h2 class="modal-title" style="display:flex;align-items:center;gap:8px;">
                 <span>CLI Terminal</span>
-                <span class="pill ${state.terminalRunning ? "pill-success" : ""}">${state.terminalRunning ? "Running" : "Stopped"}</span>
+                <span id="cli-terminal-status" class="pill ${state.terminalRunning ? "pill-success" : ""}">${state.terminalRunning ? "Running" : "Stopped"}</span>
               </h2>
-              <div class="card-desc">Isolated <code class="mono">aloha-agent</code> sandbox (UID 2001) · Persistent OAuth home · Zero access to Studio secrets</div>
+              <div class="card-desc">Click inside the terminal to type directly (↑/↓/←/→, Enter, Tab, Space, Esc) · Isolated <code class="mono">aloha-agent</code> (UID 2001)</div>
             </div>
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
             <button id="btn-term-restart" type="button" class="btn btn-sm">${icon("refresh", 12)} Restart</button>
-            <button id="btn-term-ctrlc" type="button" class="btn btn-sm" title="Send Ctrl+C">Ctrl+C</button>
             <button id="btn-term-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
           </div>
         </div>
@@ -4652,29 +4710,89 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
             .join("")}
         </div>
 
-        ${
-          safeDetectedUrl
-            ? `
-          <div class="terminal-url-banner">
-            <span style="font-weight:500;">Sign-in URL detected:</span>
-            <a href="${escapeHtml(safeDetectedUrl)}" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
-              ${icon("external-link", 12)}
-              <span>Open in Browser</span>
-            </a>
-          </div>
-        `
-            : ""
-        }
+        <div id="cli-terminal-url-slot"></div>
 
-        <pre id="cli-terminal-screen" class="terminal-screen" tabindex="0">${escapeHtml(state.terminalOutput || "Select a CLI preset above to start.")}</pre>
+        <div id="cli-terminal-screen" class="terminal-screen"></div>
+
+        <div class="terminal-keys-bar" aria-label="Quick TUI navigation keys">
+          <button type="button" class="btn btn-sm mono" data-term-key="up" title="Arrow Up">↑</button>
+          <button type="button" class="btn btn-sm mono" data-term-key="down" title="Arrow Down">↓</button>
+          <button type="button" class="btn btn-sm mono" data-term-key="left" title="Arrow Left">←</button>
+          <button type="button" class="btn btn-sm mono" data-term-key="right" title="Arrow Right">→</button>
+          <button type="button" class="btn btn-sm mono" data-term-key="space" title="Space / Toggle">Space</button>
+          <button type="button" class="btn btn-sm mono" data-term-key="enter" title="Enter">Enter</button>
+          <button type="button" class="btn btn-sm mono" data-term-key="tab" title="Tab">Tab</button>
+          <button type="button" class="btn btn-sm mono" data-term-key="esc" title="Escape">Esc</button>
+          <button type="button" class="btn btn-sm mono" data-term-key="ctrlc" title="Ctrl+C">Ctrl+C</button>
+        </div>
 
         <form id="cli-terminal-form" class="terminal-input-bar">
-          <input id="cli-terminal-input" class="input mono" type="text" placeholder="Type command or paste OAuth code, then press Enter…" autocomplete="off" style="flex:1;" />
+          <input id="cli-terminal-input" class="input mono" type="text" placeholder="Paste OAuth code or send a line…" autocomplete="off" style="flex:1;" />
           <button type="submit" class="btn btn-primary btn-sm">Send Line</button>
         </form>
       </div>
     </div>
   `;
+
+  const container = document.getElementById("cli-terminal-screen");
+  if (container) {
+    const term = new XTerm({
+      cursorBlink: true,
+      fontSize: 13,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace',
+      theme: {
+        background: "#141311",
+        foreground: "#f3efe6",
+        cursor: "#22b8a8",
+        selectionBackground: "rgba(34, 184, 168, 0.35)",
+        black: "#1c1917",
+        red: "#f87171",
+        green: "#34d399",
+        yellow: "#fbbf24",
+        blue: "#60a5fa",
+        magenta: "#c084fc",
+        cyan: "#2dd4bf",
+        white: "#f5f2ec"
+      },
+      scrollback: 3000,
+      convertEol: false
+    });
+    const fitAddon = new FitAddon();
+    term.loadAddon(fitAddon);
+    term.open(container);
+    activeXterm = term;
+    activeFitAddon = fitAddon;
+
+    const fitAndNotify = () => {
+      if (!activeFitAddon || !activeXterm) return;
+      try {
+        activeFitAddon.fit();
+        wsClient?.send({ type: "terminal:resize", cols: activeXterm.cols, rows: activeXterm.rows });
+      } catch {
+        // ignore layout race
+      }
+    };
+    window.requestAnimationFrame(() => {
+      fitAndNotify();
+      term.focus();
+    });
+
+    if (typeof ResizeObserver !== "undefined") {
+      activeTermResizeObserver = new ResizeObserver(() => fitAndNotify());
+      activeTermResizeObserver.observe(container);
+    }
+
+    term.onData((data) => {
+      wsClient?.send({ type: "terminal:input", data });
+    });
+
+    if (state.terminalOutput) {
+      term.write(state.terminalOutput);
+      state.terminalOutput = "";
+    }
+  }
+
+  updateTerminalChromeInPlace();
 
   const closeTermModal = () => {
     stopCliTerminal();
@@ -4692,8 +4810,26 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
     startCliTerminalPreset(state.terminalPreset);
   });
 
-  document.getElementById("btn-term-ctrlc")?.addEventListener("click", () => {
-    wsClient?.send({ type: "terminal:input", data: "\x03" });
+  const keyMap: Record<string, string> = {
+    up: "\x1b[A",
+    down: "\x1b[B",
+    right: "\x1b[C",
+    left: "\x1b[D",
+    space: " ",
+    enter: "\r",
+    tab: "\t",
+    esc: "\x1b",
+    ctrlc: "\x03"
+  };
+
+  root.querySelectorAll<HTMLButtonElement>("[data-term-key]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const seq = keyMap[btn.dataset.termKey ?? ""];
+      if (seq) {
+        wsClient?.send({ type: "terminal:input", data: seq });
+        activeXterm?.focus();
+      }
+    });
   });
 
   root.querySelectorAll<HTMLButtonElement>("[data-term-preset]").forEach((btn) => {
@@ -4710,13 +4846,8 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
     const val = inp.value;
     wsClient?.send({ type: "terminal:input", data: val + "\r" });
     inp.value = "";
-    inp.focus();
+    activeXterm?.focus();
   });
-
-  const screen = document.getElementById("cli-terminal-screen");
-  if (screen) {
-    screen.scrollTop = screen.scrollHeight;
-  }
 }
 
 function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {

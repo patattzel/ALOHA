@@ -84,11 +84,33 @@ function extractOAuthUrl(raw: string): string | null {
   const clean = stripAnsi(raw).replace(/\r/g, "");
   const matches = clean.match(/https:\/\/[^\s"'<>)\]]+/g) ?? [];
   if (matches.length === 0) return null;
-  const preferred = matches.find(
-    (u) => u.includes("accounts.google.com") || u.includes("antigravity.google") || u.includes("oauth")
-  );
-  const candidate = preferred ?? matches[0];
-  return candidate ? candidate.replace(/[.,;:]+$/, "") : null;
+  const authMatches = matches
+    .map((u) => u.replace(/[.,;:]+$/, ""))
+    .filter((u) => {
+      const lower = u.toLowerCase();
+      if (
+        lower.includes("policies.google.com") ||
+        lower.endsWith("/terms") ||
+        lower.endsWith("/privacy") ||
+        lower.includes("/terms/") ||
+        lower.includes("/privacy/") ||
+        lower.includes("/docs/") ||
+        lower.includes("/support")
+      ) {
+        return false;
+      }
+      return (
+        lower.includes("accounts.google.com") ||
+        lower.includes("oauth") ||
+        lower.includes("authorize") ||
+        lower.includes("code_challenge") ||
+        lower.includes("client_id=") ||
+        lower.includes("device") ||
+        lower.includes("signin") ||
+        lower.includes("/login")
+      );
+    });
+  return authMatches[0] ?? null;
 }
 
 interface AgyLoginSession {
