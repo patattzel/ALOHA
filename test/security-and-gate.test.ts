@@ -1,3 +1,4 @@
+import { parseOpenRestyErrorLine } from "../src/server/runtime/openresty-manager.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
@@ -477,4 +478,12 @@ test("StudioAuth refuses passwordless dev login unless explicitly enabled and Da
   );
   assert.match(csv, /^formula,amount,note\r?\n'=CMD\|/);
   assert.match(csv, /,-42\.5,'?\+1\+1/);
+});
+
+test("APP_ERROR retains Lua locations without forwarding nginx metadata or exception content", () => {
+  const payload = { route: "/home?x=secret", file: "/repo/view.etlua", line: 42, message: "private value", error_class: "template_error" };
+  const parsed = parseOpenRestyErrorLine(`[error] APP_ERROR ${JSON.stringify(payload)}, client: unix:, request: "GET /home?x=secret HTTP/1.1"`);
+  assert.deepEqual(parsed, {
+    source: "lua", route: "/home", statusCode: 500, errorClass: "template_error", message: "Lua exception at view.etlua:42"
+  });
 });

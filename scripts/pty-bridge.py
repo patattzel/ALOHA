@@ -48,7 +48,8 @@ def main() -> int:
 
     def forward_term(_signum, _frame):
         try:
-            os.kill(pid, signal.SIGTERM)
+            # Interactive bash ignores SIGTERM. Closing its PTY should hang it up.
+            os.kill(pid, signal.SIGHUP)
         except OSError:
             pass
 

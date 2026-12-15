@@ -754,8 +754,8 @@ export const studioApi = {
     });
   },
 
-  async downloadStandaloneArchive(): Promise<{ blob: Blob; filename: string }> {
-    const res = await fetch("/api/export", {
+  async downloadStandaloneArchive(mode: "full" | "check"): Promise<{ blob: Blob; filename: string }> {
+    const res = await fetch(mode === "check" ? "/api/export?mode=check" : "/api/export", {
       credentials: "same-origin"
     });
     if (!res.ok) {

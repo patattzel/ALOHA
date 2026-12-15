@@ -1,7 +1,19 @@
 # ALOHA App Agent Guide (`portal-auth`)
 
+## Product and design
+Start with the person's goal, audience, first action and visual preferences. Ask about important gaps. Keep a custom design intact unless the person requests a redesign. Replace sample copy and structures that do not suit this app. Navigation, cards, grids, type, colors and component classes are optional. Put custom styles in `static/css/app.css`, loaded last. Studio rewrites `theme.css` on appearance changes.
+
+## Test the running app
+Use `aloha-ui` in the app directory to test the preview in Firefox at 390 and 1366 pixels. Save meaningful flows in `ui-checks.json` for automatic checks before publication. Example for a page with a menu toggle and panel
+
+```json
+[{"path":"/","click":"#menu-toggle","visible":"#menu-panel","text":"Projects"}]
+```
+
+Use local paths. Only GET and HEAD are supported. Optional click comes before visibility and text checks. Use read-only actions because preview and live share data. Studio saves versions. Do not run Git commands yourself.
+
 You are modifying a live **ALOHA Stack** web application (**A**gents, **L**apis/Lua, **O**penResty, **H**TMX, **A**lpine.js) hosted inside **ALOHA Studio** on Cloudron.
-Every saved `.lua`, `.etlua`, or `static/` file is served immediately (`code_cache = "off"`) after passing the pre-serve Lua syntax & security gate.
+Every saved `.lua`, `.etlua`, or `static/` file is visible in preview on the next request. Live traffic stays on the published version until the next release passes checks.
 
 ---
 
@@ -11,7 +23,7 @@ Every saved `.lua`, `.etlua`, or `static/` file is served immediately (`code_cac
 - `app.lua` — Plain Lua Lapis application (`lapis.Application()`), database schema initialization (`ensure_app_schema`), routes, JSON webhooks (`/_hooks/mail`, `/_cron/daily-digest`), and `aloha.*` SDK wiring.
 - `views/layout.etlua` — Shared HTML shell loading `/static/css/{theme,base,components}.css` and `/static/vendor/{htmx,alpine}.min.js`.
 - `views/*.etlua` & `views/partials/*.etlua` — Escaped `.etlua` templates and HTMX fragments.
-- `static/css/theme.css` — ALOHA UI Kit color/radius/density tokens (the **only** file allowed to contain `#hex` colors).
+- `static/css/theme.css` — ALOHA UI Kit color/radius/density tokens.
 - `static/css/base.css` & `static/css/components.css` — Shared UI Kit styles using `var(--aloha-*)` custom properties.
 
 ---
@@ -24,7 +36,7 @@ Every saved `.lua`, `.etlua`, or `static/` file is served immediately (`code_cac
 4. **Separate SQL Statements on SQLite:** Run one SQL statement per `aloha.db.query(...)` call (`lsqlite3` executes one statement per call).
 5. **Template Escaping:** ALWAYS use `<%= ... %>` for escaped output and `<% ... %>` for control flow / partials (`<% content_for("inner") %>` in `views/layout.etlua`). **NEVER** use `<%- ... %>` unescaped output tags.
 6. **Zero External CDNs:** Only reference `/static/vendor/*` and `/static/css/*`. Never add external `https://` script or stylesheet links.
-7. **Zero Hardcoded Colors:** Never put `#hex` or `rgb(...)` colors inside `.lua`, `.etlua`, `base.css`, or `components.css`. Always use `var(--aloha-*)` CSS custom properties or UI Kit classes (`.aloha-card`, `.aloha-btn`, `.aloha-btn-primary`, `.aloha-badge`, `.aloha-alert`, etc.).
+7. **Zero Hardcoded Colors:** Never put `#hex` or `rgb(...)` colors inside `.lua`, `.etlua`, `base.css`, or `components.css`. You may use custom CSS properties or UI Kit classes (`.aloha-card`, `.aloha-btn`, `.aloha-btn-primary`, `.aloha-badge`, `.aloha-alert`, etc.).
 8. **Click-to-Edit & Accessibility:** Include descriptive `data-aloha="..."` attributes on structural sections/cards/forms and `<label for="...">` on every form input.
 
 ---

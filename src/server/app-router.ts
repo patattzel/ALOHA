@@ -71,7 +71,7 @@ function buildInjectedRuntimeScript(studioOrigin: string, previewAuthorized: boo
           route: window.location.pathname || "/",
           status: status || 500,
           errorClass: String(errorClass || "BrowserError").slice(0, 80),
-          message: String(message || "Unknown client error").slice(0, 300)
+          message: "Preview browser error"
         })
       }).catch(function(){});
     } catch (_) {}
@@ -237,7 +237,7 @@ export interface AppRouterOptions {
   host?: string;
   port?: number;
   previewSocketPath: string;
-  liveSocketPath: string;
+  getLiveSocketPath: () => string;
   studioAuth: StudioAuth;
   vault: SecretVault;
   selfHeal: SelfHealService;
@@ -277,6 +277,16 @@ export class AppRouterServer {
   private readonly app = express();
   private server: http.Server | null = null;
   private boundPort = 0;
+  private readonly requests = new Map<string, number>();
+
+  async waitUntilIdle(socket: string): Promise<void> {
+    const deadline = Date.now() + 5000;
+    while (this.requests.get(socket)) {
+      if (Date.now() >= deadline) throw new Error("Previous release is still serving requests. Try publishing again.");
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+  }
+
   private readonly ipWindows = new Map<string, number[]>();
 
   constructor(private readonly options: AppRouterOptions) {
@@ -349,10 +359,10 @@ export class AppRouterServer {
         }
 
         const body = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, unknown>;
-        const route = typeof body.route === "string" ? body.route.slice(0, 180) : "/";
+        const route = typeof body.route === "string" ? body.route.split(/[?#]/)[0].slice(0, 180) : "/";
         const status = typeof body.status === "number" ? body.status : 500;
         const errorClass = typeof body.errorClass === "string" ? body.errorClass.slice(0, 80) : "BrowserError";
-        const message = typeof body.message === "string" ? body.message.slice(0, 300) : "Client error";
+        const message = "Preview browser error";
 
         await this.options.selfHeal
           .reportError({
@@ -360,6 +370,7 @@ export class AppRouterServer {
             route,
             statusCode: status,
             errorClass,
+            observeOnly: true,
             message
           })
           .catch(() => undefined);
@@ -521,19 +532,23 @@ export class AppRouterServer {
         }
       }
 
-      const usePreviewSocket = previewAuthorized || config.publishMode === "turbo";
-      const socketPath = usePreviewSocket ? this.options.previewSocketPath : this.options.liveSocketPath;
-
-      await this.proxyToOpenResty(req, res, {
-        socketPath,
-        studioOrigin: config.studioOriginUrl,
-        previewAuthorized,
-        trustedUserHeaders: {
-          ...trustedUserHeaders,
-          "x-aloha-client-ip": clientIp,
-          "x-aloha-external-proto": externalProto
-        }
-      });
+      // Turbo changes when a checkpoint is released. Only preview users see raw writes.
+      const socketPath = previewAuthorized ? this.options.previewSocketPath : this.options.getLiveSocketPath();
+      this.requests.set(socketPath, (this.requests.get(socketPath) ?? 0) + 1);
+      try {
+        await this.proxyToOpenResty(req, res, {
+          socketPath,
+          studioOrigin: config.studioOriginUrl,
+          previewAuthorized,
+          trustedUserHeaders: {
+            ...trustedUserHeaders,
+            "x-aloha-client-ip": clientIp,
+            "x-aloha-external-proto": externalProto
+          }
+        });
+      } finally {
+        this.requests.set(socketPath, this.requests.get(socketPath)! - 1);
+      }
     });
   }
 
@@ -594,6 +609,7 @@ export class AppRouterServer {
       const upstreamReq = http.request(
         {
           socketPath: opts.socketPath,
+          agent: false,
           path: targetPath,
           method: req.method,
           headers: forwardHeaders

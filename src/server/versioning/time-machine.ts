@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import {
   chmodSync,
+  chownSync,
   cpSync,
   existsSync,
   lstatSync,
@@ -13,6 +14,7 @@ import {
   writeFileSync
 } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { renderThemeCss } from "../../shared/theme-presets.js";
 import type {
@@ -47,6 +49,7 @@ export interface TimeMachineOptions {
   vendorDir: string;
   luaSdkDir: string;
   maxSnapshots?: number;
+  activateRelease?: (tree: string, sha: string) => Promise<void>;
 }
 
 export class TimeMachine {
@@ -101,10 +104,8 @@ export class TimeMachine {
   }
 
   isInitialized(): boolean {
-    return (
-      existsSync(join(this.gitDir, "HEAD")) &&
-      existsSync(join(this.options.appRepoDir, "app.lua"))
-    );
+    // Missing app.lua may just be an interrupted editor write.
+    return existsSync(join(this.gitDir, "HEAD"));
   }
 
   async initializeFromStarter(opts: {
@@ -203,22 +204,19 @@ export class TimeMachine {
     return cp;
   }
 
-  private setGroupWritableRecursive(dir: string): void {
-    try {
-      for (const entry of readdirSync(dir)) {
-        if (entry === ".git") continue;
-        const full = join(dir, entry);
-        const st = lstatSync(full);
-        if (st.isSymbolicLink()) continue;
-        if (st.isDirectory()) {
-          chmodSync(full, 0o2770);
-          this.setGroupWritableRecursive(full);
-        } else {
-          chmodSync(full, 0o660);
-        }
+  private setGroupWritableRecursive(dir: string, gid = statSync(dir).gid): void {
+    for (const entry of readdirSync(dir)) {
+      if ([".git", "data", "uploads"].includes(entry)) continue;
+      const full = join(dir, entry);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) continue;
+      // cpSync may clear setgid on nested directories before copying their children.
+      // Only adjust Studio-owned files. Terminal processes may own existing files.
+      if (st.uid === process.getuid?.()) {
+        if (st.gid !== gid) chownSync(full, -1, gid);
+        chmodSync(full, st.isDirectory() ? 0o2770 : 0o660);
       }
-    } catch {
-      // Best-effort permission hygiene
+      if (st.isDirectory()) this.setGroupWritableRecursive(full, gid);
     }
   }
 
@@ -299,7 +297,7 @@ export class TimeMachine {
     const sha = await this.git(["rev-parse", "HEAD"]);
 
     if (opts.publishMode === "turbo" || opts.forcePublish) {
-      await this.syncPublishedFromRepo(opts.safeMode);
+      await this.publishCommit(sha, opts.safeMode);
     }
 
     const createdAt = new Date().toISOString();
@@ -319,70 +317,14 @@ export class TimeMachine {
     };
   }
 
-  async syncPublishedFromRepo(safeMode: boolean): Promise<void> {
-    const gate = await validateAppDirectory(this.options.appRepoDir, { safeMode });
-    if (!gate.passed) {
-      const first = gate.blocks[0];
-      throw new LuaGateBlockedError(
-        `Cannot publish: gate blocked (${first?.file ?? "app"}: ${first?.message ?? "validation failed"})`,
-        gate
-      );
-    }
-
-    mkdirSync(this.options.publishedDir, { recursive: true, mode: 0o2750 });
-    const repoEntries = new Set<string>();
-
-    const copyDirFiltered = (srcDir: string, dstDir: string) => {
-      mkdirSync(dstDir, { recursive: true, mode: 0o2750 });
-      for (const entry of readdirSync(srcDir)) {
-        if (entry === ".git" || entry === "data" || entry === "uploads" || entry === ".aloha-agents.log") {
-          continue;
-        }
-        const src = join(srcDir, entry);
-        const dst = join(dstDir, entry);
-        const st = lstatSync(src);
-        if (st.isSymbolicLink()) {
-          throw new Error(`Symbolic link forbidden in app repository: ${relative(this.options.appRepoDir, src)}`);
-        }
-        const rel = relative(this.options.appRepoDir, src);
-        repoEntries.add(rel);
-        if (st.isDirectory()) {
-          copyDirFiltered(src, dst);
-        } else {
-          cpSync(src, dst);
-          try {
-            chmodSync(dst, 0o640);
-          } catch {
-            // ignore
-          }
-        }
-      }
-    };
-
-    copyDirFiltered(this.options.appRepoDir, this.options.publishedDir);
-
-    // Prune files deleted in repo from publishedDir
-    const pruneDir = (dir: string) => {
-      for (const entry of readdirSync(dir)) {
-        const full = join(dir, entry);
-        const rel = relative(this.options.publishedDir, full);
-        if (!repoEntries.has(rel)) {
-          rmSync(full, { recursive: true, force: true });
-        } else if (lstatSync(full).isDirectory()) {
-          pruneDir(full);
-        }
-      }
-    };
-    pruneDir(this.options.publishedDir);
-  }
-
   async publishCommit(sha: string | undefined, safeMode: boolean): Promise<string> {
-    const targetSha = sha && /^[a-f0-9]{7,40}$/i.test(sha)
+    if (sha && !/^[a-f0-9]{7,40}$/i.test(sha)) throw new Error("Invalid commit SHA");
+    const targetSha = sha
       ? await this.git(["rev-parse", sha])
       : await this.git(["rev-parse", "HEAD"]);
 
     // Validate the target commit tree in a clean temporary worktree before publishing
-    const tmpDir = join(this.options.snapshotsDir, `.publish-check-${Date.now()}`);
+    const tmpDir = join(this.options.snapshotsDir, `.publish-check-${crypto.randomUUID()}`);
     mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
     try {
       const archive = await execFileAsync(
@@ -412,62 +354,29 @@ export class TimeMachine {
         );
       }
 
-      // Sync checked files cleanly to publishedDir (update in-place first, prune removed paths after)
-      mkdirSync(this.options.publishedDir, { recursive: true, mode: 0o2750 });
-      const keepRelPaths = new Set<string>();
-      const copyIn = (srcDir: string, dstDir: string) => {
-        mkdirSync(dstDir, { recursive: true, mode: 0o2750 });
-        for (const entry of readdirSync(srcDir)) {
-          if (entry === ".git") continue;
-          const src = join(srcDir, entry);
-          const dst = join(dstDir, entry);
-          const st = lstatSync(src);
-          if (st.isSymbolicLink()) {
-            throw new Error(`Symbolic link forbidden in published commit: ${relative(tmpDir, src)}`);
-          }
-          keepRelPaths.add(relative(tmpDir, src));
-          if (st.isDirectory()) {
-            copyIn(src, dst);
-          } else {
-            cpSync(src, dst);
-          }
-        }
-      };
-      copyIn(tmpDir, this.options.publishedDir);
-      const pruneStale = (dir: string) => {
-        for (const entry of readdirSync(dir)) {
-          const full = join(dir, entry);
-          const rel = relative(this.options.publishedDir, full);
-          if (!keepRelPaths.has(rel)) {
-            rmSync(full, { recursive: true, force: true });
-          } else if (lstatSync(full).isDirectory()) {
-            pruneStale(full);
-          }
-        }
-      };
-      pruneStale(this.options.publishedDir);
-      this.setReadOnlyGroupAccess(this.options.publishedDir);
+      if (this.options.activateRelease) {
+        await this.options.activateRelease(tmpDir, targetSha);
+      } else {
+        // Offline TimeMachine users have no running HTTP service.
+        rmSync(this.options.publishedDir, { recursive: true, force: true });
+        cpSync(tmpDir, this.options.publishedDir, { recursive: true });
+        this.setReadOnlyGroupAccess(this.options.publishedDir);
+      }
       return targetSha;
     } finally {
       rmSync(tmpDir, { recursive: true, force: true });
     }
   }
 
-  private setReadOnlyGroupAccess(dir: string): void {
-    try {
-      chmodSync(dir, 0o2750);
-      for (const entry of readdirSync(dir)) {
-        const full = join(dir, entry);
-        const st = lstatSync(full);
-        if (st.isSymbolicLink()) continue;
-        if (st.isDirectory()) {
-          this.setReadOnlyGroupAccess(full);
-        } else {
-          chmodSync(full, 0o640);
-        }
-      }
-    } catch {
-      // ignore
+  setReadOnlyGroupAccess(dir: string, gid = statSync(dir).gid): void {
+    chmodSync(dir, 0o2750);
+    for (const entry of readdirSync(dir)) {
+      const full = join(dir, entry);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) throw new Error("Unexpected symlink in release");
+      if (st.gid !== gid) chownSync(full, -1, gid);
+      if (st.isDirectory()) this.setReadOnlyGroupAccess(full, gid);
+      else chmodSync(full, 0o640);
     }
   }
 
@@ -520,6 +429,14 @@ export class TimeMachine {
         isLastGood: lastGoodCommitSha === sha
       };
     });
+  }
+
+  async hasWorkspaceChanges(): Promise<boolean> {
+    return Boolean(await this.git(["status", "--porcelain", "--untracked-files=normal"]));
+  }
+
+  async isCleanCheckpoint(sha: string): Promise<boolean> {
+    return (await this.git(["rev-parse", "HEAD"])) === sha && !(await this.hasWorkspaceChanges());
   }
 
   async getCheckpointDiff(sha: string): Promise<string> {
@@ -584,7 +501,7 @@ export class TimeMachine {
 
     // Remove untracked app code files so restored tree matches target commit cleanly (preserving .gitignore, data/, uploads/)
     await this.git(["clean", "-fd", "-e", "data/", "-e", "uploads/", "-e", ".aloha-agents.log"]);
-    await this.git(["checkout", resolvedSha, "--", "."]);
+    await this.git(["restore", "--source", resolvedSha, "--staged", "--worktree", "--", "."]);
     this.setGroupWritableRecursive(this.options.appRepoDir);
 
     const modeLabel = opts.mode === "code_and_data" ? "Full Code + DB" : "Design & Features Only";
@@ -708,6 +625,28 @@ export class TimeMachine {
       }
       throw err;
     }
+  }
+
+  async exportCheckBundle(): Promise<Buffer> {
+    // Read only the immutable Git tree. Never stage the workspace or a DB snapshot.
+    const sha = await this.git(["rev-parse", "HEAD"]);
+    const tree = await this.git(["ls-tree", "-rz", sha]);
+    const paths: string[] = [];
+    for (const entry of tree.split("\0")) {
+      const match = /^100(?:644|755) blob [a-f0-9]+\t([\w-]+(?:\/[\w-]+)*\.[\w.-]+)$/.exec(entry);
+      if (!match) continue;
+      const path = match[1];
+      if (!/\.(?:et)?lua$/.test(path) || /^(data|uploads|logs|vendor|static)\//.test(path)) continue;
+      paths.push(path);
+    }
+    if (!paths.includes("app.lua")) throw new Error("Missing app.lua in saved checkpoint");
+    const check = fileURLToPath(new URL("../../../scripts/aloha-check.lua", import.meta.url));
+    const prefix = `aloha-${sha.slice(0, 12)}/`;
+    const { stdout } = await execFileAsync("git", [
+      "--git-dir", this.gitDir, "-c", "core.hooksPath=/dev/null", "archive", "--format=tar.gz",
+      `--prefix=${prefix}`, `--add-file=${check}`, `--prefix=${prefix}src/`, sha, "--", ...paths
+    ], { encoding: "buffer", timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
+    return stdout;
   }
 
   async exportStandaloneTarGz(siteName: string): Promise<Buffer> {

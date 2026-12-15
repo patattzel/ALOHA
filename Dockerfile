@@ -76,7 +76,10 @@ RUN npm install -g opencode-ai && npm cache clean --force || true
 WORKDIR /app/code
 
 COPY package.json package-lock.json ./
-RUN npm ci --include=dev
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/aloha-browsers
+RUN npm ci --include=dev \
+    && node node_modules/playwright-core/cli.js install --with-deps firefox \
+    && rm -rf /var/lib/apt/lists/*
 
 COPY tsconfig.json tsconfig.server.json tsconfig.web.json vite.config.ts ./
 COPY src ./src
@@ -87,11 +90,13 @@ COPY scripts ./scripts
 COPY CloudronManifest.json DESCRIPTION.md POSTINSTALL.md CHANGELOG.md logo.png logo.svg ./
 COPY start.sh /app/code/start.sh
 
-RUN npm run build \
+RUN ln -s /app/code/scripts/aloha-ui.mjs /usr/local/bin/aloha-ui \
+    && npm run build \
     && npm run cloudron:verify \
     && npm prune --omit=dev \
     && npm cache clean --force \
-    && chmod 0755 /app/code/start.sh \
+    && chmod -R a+rX templates lua vendor scripts dist package.json \
+    && chmod 0755 /app/code/start.sh /app/code/scripts/aloha-ui.mjs \
     && mkdir -p /app/data /run/aloha /tmp/node-compile-cache \
     && (rm -rf /run/root.npm/* /root/.npm/* /tmp/node-compile-cache/* 2>/dev/null || true)
 

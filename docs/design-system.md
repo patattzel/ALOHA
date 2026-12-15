@@ -6,9 +6,11 @@ ALOHA Studio separates **what the Studio looks like** from **what generated apps
 
 ## 1. Zero-Build Generated App Architecture ("ALOHA UI Kit")
 
-Every ALOHA web app loads three vendored CSS files directly from `/static/css/`:
+New sites start with a minimal heading, semantic HTML, theme variables and an app-owned `static/css/app.css`. Choose layout and visual style based on the audience, content and primary task. Keep existing custom styles when adding features. The optional specialist starters also link the two UI Kit stylesheets. All starters load `app.css` last, so the app can define its own palette, typography, density and components without losing those changes when Studio rewrites the theme.
 
-1. **`/static/css/theme.css` (Tokens Only — the ONLY file allowed to contain color hex codes):**
+The available stylesheets include
+
+1. **`/static/css/theme.css` (Studio-managed variables):**
    Defines `:root` custom properties and optional `[data-theme="dark"]` overrides:
    - Colors: `--aloha-bg`, `--aloha-surface`, `--aloha-surface-alt`, `--aloha-text`, `--aloha-text-muted`, `--aloha-border`, `--aloha-accent`, `--aloha-accent-contrast`, `--aloha-accent-soft`, `--aloha-success`, `--aloha-warning`, `--aloha-danger`
    - Geometry & Typography: `--aloha-radius`, `--aloha-space-unit`, `--aloha-font-sans`, `--aloha-font-mono`, `--aloha-shadow`

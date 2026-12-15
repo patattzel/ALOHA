@@ -1,0 +1,9 @@
+/* App-owned styles survive changes in Studio Appearance. */
+body {
+  margin: 0;
+  background: var(--aloha-bg);
+  color: var(--aloha-text);
+  font: 1rem/1.5 var(--aloha-font-sans);
+}
+main { padding: clamp(1rem, 4vw, 4rem); }
+h1 { margin: 0; overflow-wrap: anywhere; }

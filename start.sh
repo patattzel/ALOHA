@@ -59,7 +59,7 @@ fi
 # Ephemeral /run & /tmp directories for --read-only rootfs compatibility
 install -d -m 0755 -o root -g root "${RUN_DIR}"
 install -d -m 2750 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${RUN_DIR}/bridge"
-install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${RUN_DIR}/sockets" "${RUN_DIR}/nginx-preview" "${RUN_DIR}/nginx-live"
+install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${RUN_DIR}/sockets" "${RUN_DIR}/nginx-preview" "${RUN_DIR}/nginx-live" "${RUN_DIR}/nginx-next"
 install -d -m 0700 -o "${CLOUDRON_UID}" -g "${CLOUDRON_GID}" /tmp/node-compile-cache
 install -d -m 0700 -o "${AGENT_UID}" -g "${AGENT_GID}" /tmp/aloha-agent-cache
 

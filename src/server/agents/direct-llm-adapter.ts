@@ -29,7 +29,7 @@ function listContextFiles(appRepoDir: string): Array<{ path: string; content: st
       } else if (
         st.isFile() &&
         st.size < 40_000 &&
-        /\.(lua|etlua|css|md)$/i.test(entry)
+        (entry === "ui-checks.json" || /\.(lua|etlua|css|md)$/i.test(entry))
       ) {
         const rel = relative(appRepoDir, full).replace(/\\/g, "/");
         out.push({ path: rel, content: readFileSync(full, "utf8") });
@@ -37,7 +37,12 @@ function listContextFiles(appRepoDir: string): Array<{ path: string; content: st
     }
   };
   walk(appRepoDir);
-  return out.slice(0, 14);
+  const layout = out.find(f => f.path === "views/layout.etlua")?.content;
+  const optional = ["static/css/base.css", "static/css/components.css"];
+  return out
+    .filter(f => !layout || !optional.includes(f.path) || layout.includes(f.path))
+    .sort((a, b) => Number(b.path === "ui-checks.json") - Number(a.path === "ui-checks.json"))
+    .slice(0, 14);
 }
 
 function extractJsonPlan(text: string): DirectLlmEditPlan {
@@ -68,7 +73,7 @@ export async function runDirectLlmAgent(opts: {
 
   const systemPrompt = [
     "You are an expert ALOHA stack engineer (OpenResty + plain Lua Lapis 1.20 + HTMX + Alpine.js + SQLite).",
-    "Follow AGENTS.md strictly. Use HTML-escaped <%= %> in .etlua templates (and <% content_for(\"inner\") %> in layout), zero external CDNs, and ALOHA UI Kit tokens from static/css/theme.css.",
+    "Follow AGENTS.md strictly. Use HTML-escaped <%= %> in .etlua templates (and <% content_for(\"inner\") %> in layout), and zero external CDNs. Adapt the design to the human’s brief. UI Kit components and theme tokens are optional.",
     "Return ONLY valid JSON with this exact schema:",
     '{"summary":"Short plain-language explanation of changes","files":[{"path":"relative/file.lua","content":"full file content"}]}'
   ].join("\n");

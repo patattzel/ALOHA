@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -74,11 +75,20 @@ test("Full ALOHA Studio E2E with real OpenResty, Lapis portal-auth login/RBAC, m
   const runDir = join(tempRoot, "run");
 
   // Local mock OpenAI server so direct-llm builds execute without real internet keys
+  const reviews: string[] = [];
   const mockLlm = http.createServer((req, res) => {
     let body = "";
     req.on("data", (c) => (body += c));
     req.on("end", () => {
       res.writeHead(200, { "content-type": "application/json" });
+      if (body.includes("Review commit ")) {
+        reviews.push(body);
+        const files = reviews.length === 1 ? [{ path: "views/index.etlua", content: "<h1>Reviewed</h1>" }] : [];
+        res.end(JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({ summary: "Checked", files }) } }]
+        }));
+        return;
+      }
       res.end(
         JSON.stringify({
           choices: [
@@ -153,7 +163,12 @@ test("Full ALOHA Studio E2E with real OpenResty, Lapis portal-auth login/RBAC, m
       config: { publishedCommitSha: string | null; starterId: string };
       checkpoints: Array<{ sha: string }>;
     };
-    assert.equal(boot.config.starterId, "portal-auth");
+    assert.equal(boot.config.starterId, "blank");
+    const setup = await reqWithJar(`${platform.studioUrl}/api/onboarding`, studioJar, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ starterId: "portal-auth", accessMode: "public" })
+    });
+    assert.equal(setup.status, 200, setup.text.slice(0, 200));
     assert.ok(boot.config.publishedCommitSha);
     assert.equal(existsSync(join(dataDir, "app", "repo", ".git")), false);
     assert.equal(existsSync(join(dataDir, "studio", "app-repo.git", "HEAD")), true);
@@ -524,6 +539,41 @@ test("Full ALOHA Studio E2E with real OpenResty, Lapis portal-auth login/RBAC, m
     assert.equal(exportBuf[0], 0x1f);
     assert.equal(exportBuf[1], 0x8b);
     assert.ok(exportBuf.length > 5000);
+    const bundle = await fetch(`${platform.studioUrl}/api/export?mode=check`, {
+      headers: { cookie: studioJar.header() }
+    });
+    assert.equal(bundle.status, 200);
+    const entries = execFileSync("tar", ["tzf", "-"], { input: Buffer.from(await bundle.arrayBuffer()), encoding: "utf8" });
+    assert.match(entries, /src\/app\.lua/);
+    assert.match(entries, /aloha-check\.lua/);
+    assert.doesNotMatch(entries, /\.db|uploads|\.git|\.env|\.log|static/);
+
+    // AI review is opt-in, scoped to the actual change and cannot trigger itself.
+    assert.equal(reviews.length, 0);
+    const settings = platform.eventsDb.getSiteConfig()!;
+    settings.agentConfig.agentReviewEnabled = true;
+    platform.eventsDb.saveSiteConfig(settings);
+    const edit = (text: string) => platform.timeMachine.writeRepoFileChecked({
+      relPath: "views/index.etlua", content: text, safeMode: true, publishMode: "safe"
+    });
+    const saved = await edit("<h1>Needs review</h1>");
+    await platform.selfHeal.runPostCommitAutoReview(saved);
+    assert.equal(reviews.length, 1);
+    assert.ok(reviews[0].includes(saved.sha));
+    assert.match(reviews[0], /diff --git a\/views\/index.etlua/);
+    assert.ok(reviews[0].includes(settings.agentConfig.guardModel));
+    const [fix] = await platform.timeMachine.listCheckpoints();
+    assert.equal(fix.trigger, "auto-review");
+    assert.match(fix.subject, /^\[auto-review\]/);
+    assert.equal(platform.timeMachine.readRepoFile("views/index.etlua"), "<h1>Reviewed</h1>");
+    await platform.selfHeal.runPostCommitAutoReview(fix);
+    await platform.selfHeal.runPostCommitAutoReview(saved);
+    assert.equal(reviews.length, 1);
+    const clean = await edit("<h1>Fine</h1>");
+    await platform.selfHeal.runPostCommitAutoReview(clean);
+    assert.equal(reviews.length, 2);
+    assert.equal((await platform.timeMachine.listCheckpoints())[0].sha, clean.sha);
+    assert.match((await reqWithJar(platform.liveUrl, new CookieJar())).text, /Agent Updated Heading/);
   } finally {
     if (stopPlatform) await stopPlatform();
     await new Promise<void>((resolve) => mockLlm.close(() => resolve()));

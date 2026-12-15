@@ -43,6 +43,7 @@ jobs:
           sudo luarocks --lua-version=5.1 install pgmoon
 
       - run: npm ci
+      - run: node node_modules/playwright-core/cli.js install --with-deps firefox
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
@@ -98,5 +99,7 @@ jobs:
               echo "ERROR: aloha-app was able to read /app/data/studio/events.db" >&2
               exit 1
             fi
+            cd /app/data/app/repo
+            setpriv --reuid=2001 --regid=2001 --groups=2000 --no-new-privs env HOME=/app/data/agent-home aloha-ui
             echo "Verified OpenResty UID 2000 isolation!"
           '

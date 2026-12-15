@@ -164,21 +164,15 @@ Pure Git rollbacks break web apps whenever database schemas or rows diverge. ALO
 
 ---
 
-## 7. Hardened Self-Healing & Auto-Review Loops
+## 7. Live releases and feedback
 
-Adapts André Staltz’s two autonomous loops with production & budget guardrails:
+See [ALOHA design review and operations](aloha-review.md) for the runtime contract, test commands and limitations.
 
-1. **Unified Error Ingestion (`APP_ERROR <json>`):**
-   - Captures OpenResty/Nginx 5xx errors, Lua handler exceptions, and frontend errors via an automatically injected tiny script (`window.onerror`, `unhandledrejection`, `htmx:responseError` → `POST /__errors`, stripping cookies/bodies/PII).
-   - Errors are normalized by fingerprint (file + line + class) and deduplicated into a local SQLite queue.
-2. **Serialized Self-Healing Worker + Circuit Breaker:**
-   - Strictly **1 active agent run at a time** (file lock + `AGENTS.md` coordination).
-   - Cooldowns, timeouts, and a hard **Circuit Breaker**: max **3 heal attempts per error fingerprint within 15 minutes**. If attempt #3 still fails, the system **automatically rolls back to the last known-good commit**, pauses auto-heal for that signature, and notifies the owner in plain language.
-3. **Post-Commit Auto-Reviewer (`[auto-review]`):**
-   - Runs asynchronously after non-`[auto-review]` commits using a configurable **low-cost guard model** (e.g. Haiku, Gemini Flash, GPT-mini, or local Ollama) to catch security bugs, missing escaping, or rule violations immediately.
-4. **Context-Aware Publishing Modes:**
-   - **Private site (“Only me”):** Defaults to **Turbo-ALOHA** (instant live after the < 20 ms syntax/security gate).
-   - **Shared/Public site:** Defaults to **Safe Preview → 1-Click Publish** (creator sees changes in 0 ms in the Studio preview; visitors see the published commit until Auto-Review + `lapis simulate` pass and the creator clicks **Publish** — or explicitly opts into Turbo-ALOHA).
+- A preview token selects the editable repository. Visitor requests always use the active live socket. Safe requires Publish. Turbo starts a release automatically after a checkpoint.
+- Studio stages the selected Git archive in the inactive directory under `published/`. After validation a separate OpenResty process serves the candidate. A successful homepage probe and any declared browser tests precede the switch. The previous socket can finish outstanding requests before its directory is reused.
+- Studio serializes agent runs and checkpoint operations within one process. Terminal clients can still write directly. After a quiet period the watcher checks preview and checkpoints eligible changes. A CLI write sequence has no explicit transaction boundary.
+- Preview errors are diagnostic. Live failures can start a repair on a clean published checkout. Repairs have a cooldown of 30 seconds and a limit of three attempts per fingerprint in 15 minutes. Failed third attempts request a code-only restore. The fallback is the prior publication, which may also contain defects.
+- Post-save static review is enabled by default. AI review is opt-in and uses the existing agent adapter, queue and budget. Approval of a revision by the reviewer is never a prerequisite to serving it in Turbo.
 
 ---
 
@@ -224,6 +218,6 @@ Adapts André Staltz’s two autonomous loops with production & budget guardrail
 - **Base Image:** `cloudron/base:6.0.1` (Ubuntu 24.04) with official OpenResty APT packages, LuaRocks (`lapis >= 1.20`, `lsqlite3`, `lua-resty-http`), Node.js 24 LTS, Git, `sqlite3`, `zstd`, pre-bundled OpenCode, vendored HTMX 2.x & Alpine.js 3.x starter assets, and pre-created `aloha-app` (UID/GID 2000).
 - **Persistent `/app/data` Layout:**
   - `/app/data/studio/` (`0700 cloudron:cloudron`) — `vault.enc`, `config.json`, `agents.json`, `tools/` (installed CLIs), `snapshots/` (zstd DB checkpoints), `events.db` (error queue, budget & audit ledger).
-  - `/app/data/app/` (`0700 aloha-app:aloha-app`) — `repo/` (ALOHA app code + local `.git` + `AGENTS.md`), `published/` (atomic symlink or detached worktree for Safe Mode), `data/app.db` (SQLite WAL), `uploads/`.
+  - `/app/data/app/` (`0700 aloha-app:aloha-app`) — `repo/` (app workspace and `AGENTS.md`), `published/` (blue and green release directories), `data/app.db` (SQLite WAL), `uploads/`.
   - `/app/data/env.sh` — Optional Cloudron admin overrides (daily budget caps, allowed internal hosts such as local Ollama, memory/process limits).
 - **Distribution:** Cloudron 10+ Community App catalog via `CloudronVersions.json` served directly from GitHub (`https://raw.githubusercontent.com/patattzel/ALOHA/main/CloudronVersions.json`) with prebuilt multi-arch GHCR images (`ghcr.io/patattzel/aloha-studio:<version>`).

@@ -28,6 +28,7 @@ export interface LauncherDaemonOptions {
 }
 
 const SAFE_EXACT_COMMANDS = new Set([
+  "/app/code/scripts/aloha-ui.mjs",
   "openresty",
   "/usr/local/openresty/bin/openresty",
   "/usr/bin/openresty",
@@ -207,6 +208,7 @@ export class LauncherDaemon {
         // best-effort pre-seed; never block agent spawn
       }
       allowed.HOME = home;
+      allowed.PLAYWRIGHT_BROWSERS_PATH = "/opt/aloha-browsers";
       allowed.XDG_CONFIG_HOME = `${home}/.config`;
       allowed.XDG_DATA_HOME = `${home}/.local/share`;
       allowed.XDG_CACHE_HOME = "/tmp/aloha-agent-cache";

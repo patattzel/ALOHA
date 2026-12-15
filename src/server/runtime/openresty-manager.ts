@@ -13,10 +13,10 @@ import {
 } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { join, resolve } from "node:path";
-import type { RuntimeBackend } from "./launcher.js";
+import type { RuntimeBackend, RuntimeServiceSpec } from "./launcher.js";
 
 export interface OpenRestyInstanceConfig {
-  id: "openresty-preview" | "openresty-live";
+  id: RuntimeServiceSpec["id"];
   socketPath: string;
   runtimeDir: string;
   appRoot: string;
@@ -40,7 +40,6 @@ export interface ParsedAppError {
   statusCode: number;
   errorClass: string;
   message: string;
-  rawLine: string;
 }
 
 export function findOpenRestyBinary(): string {
@@ -296,7 +295,7 @@ http {
 }
 
 export class OpenRestyManager extends EventEmitter {
-  private readonly configs = new Map<"openresty-preview" | "openresty-live", OpenRestyInstanceConfig>();
+  private readonly configs = new Map<RuntimeServiceSpec["id"], OpenRestyInstanceConfig>();
   private readonly logOffsets = new Map<string, number>();
   private pollTimer: NodeJS.Timeout | null = null;
   private readonly openrestyBin: string;
@@ -325,12 +324,14 @@ export class OpenRestyManager extends EventEmitter {
       }
     }
     const errLog = join(cfg.runtimeDir, "logs", "error.log");
+    if (existsSync(errLog) && !this.logOffsets.has(errLog)) this.logOffsets.set(errLog, statSync(errLog).size);
     if (!existsSync(errLog)) {
       writeFileSync(errLog, "", { encoding: "utf8", mode: 0o660 });
     }
   }
 
   async startOrReload(cfg: OpenRestyInstanceConfig): Promise<void> {
+    const previous = this.configs.get(cfg.id);
     this.configs.set(cfg.id, cfg);
     this.ensureRuntimeDirs(cfg);
     mkdirSync(cfg.uploadsDir, { recursive: true, mode: 0o2770 });
@@ -341,7 +342,7 @@ export class OpenRestyManager extends EventEmitter {
     writeFileSync(confPath, nextConf, { encoding: "utf8", mode: 0o640 });
 
     const status = await this.backend.getServiceStatus(cfg.id);
-    if (status.running && prevConf === nextConf) {
+    if (status.running && prevConf === nextConf && previous?.siteName === cfg.siteName && previous.safeMode === cfg.safeMode) {
       // With lua_code_cache off, Lapis/Lua changes take effect on the next request without HUP.
       if (cfg.codeCache === "on") {
         const oldWorkers = status.pid ? this.listChildPids(status.pid) : [];
@@ -377,13 +378,13 @@ export class OpenRestyManager extends EventEmitter {
     this.startErrorLogTailer();
   }
 
-  async reloadCodeOrConfig(id: "openresty-preview" | "openresty-live"): Promise<void> {
+  async reloadCodeOrConfig(id: RuntimeServiceSpec["id"]): Promise<void> {
     const cfg = this.configs.get(id);
     if (!cfg) return;
     await this.startOrReload(cfg);
   }
 
-  async restart(id: "openresty-preview" | "openresty-live"): Promise<void> {
+  async restart(id: RuntimeServiceSpec["id"]): Promise<void> {
     const cfg = this.configs.get(id);
     if (!cfg) return;
     await this.backend.stopService(id);
@@ -520,19 +521,23 @@ export function parseOpenRestyErrorLine(line: string): ParsedAppError | null {
   if (jsonIdx !== -1) {
     const rawJson = trimmed.slice(jsonIdx + "APP_ERROR ".length).trim();
     try {
-      const parsed = JSON.parse(rawJson) as {
+      // ngx.log appends request metadata after the JSON object.
+      const payload = rawJson.split(/(?<=\}), (?:client|server|request|context):/, 1)[0];
+      const parsed = JSON.parse(payload) as {
         route?: string;
         status?: number;
         error_class?: string;
-        message?: string;
+        file?: string;
+        line?: number;
       };
+      const file = typeof parsed.file === "string" ? parsed.file.split("/").pop() : "";
+      const location = file && /^[\w.-]+\.(?:et)?lua$/.test(file) ? file : "app.lua";
       return {
         source: "lua",
-        route: parsed.route || "/",
+        route: typeof parsed.route === "string" ? parsed.route.split("?")[0] : "/",
         statusCode: typeof parsed.status === "number" ? parsed.status : 500,
-        errorClass: parsed.error_class || "LuaHandlerError",
-        message: parsed.message || "Unhandled Lua exception",
-        rawLine: trimmed.slice(0, 400)
+        errorClass: typeof parsed.error_class === "string" ? parsed.error_class : "LuaHandlerError",
+        message: `Lua exception at ${location}:${Number(parsed.line) || 0}`
       };
     } catch {
       // fall through
@@ -543,14 +548,13 @@ export function parseOpenRestyErrorLine(line: string): ParsedAppError | null {
     const reqMatch = trimmed.match(/request:\s*"[A-Z]+\s+([^"\s?]+)/);
     const route = reqMatch?.[1] || "/";
     if (route.startsWith("/__errortest/")) return null;
-    const msgMatch = trimmed.match(/lua entry thread aborted:\s*([^,]+)/) || trimmed.match(/\[error\]\s+\d+#\d+:\s+(.*)/);
+    const location = trimmed.match(/[\w.-]+\.(?:et)?lua:\d+/)?.[0];
     return {
       source: "nginx",
       route,
       statusCode: 500,
       errorClass: "OpenRestyRuntimeError",
-      message: (msgMatch?.[1] || trimmed).slice(0, 300),
-      rawLine: trimmed.slice(0, 400)
+      message: location ? `OpenResty error at ${location}` : "OpenResty runtime error"
     };
   }
 

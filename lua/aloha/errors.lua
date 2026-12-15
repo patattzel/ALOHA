@@ -197,7 +197,7 @@ function M.install(app)
       method = tostring(method),
       status = 500,
       error_class = infer_error_class(msg),
-      message = msg,
+      message = "Handler exception",
       file = file,
       line = line,
     }

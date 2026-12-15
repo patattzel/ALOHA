@@ -489,7 +489,7 @@ export class StudioServer {
         const starterId =
           typeof body.starterId === "string" && body.starterId.trim()
             ? body.starterId.trim()
-            : cur.starterId || "portal-auth";
+            : cur.starterId || "blank";
         const accessMode =
           body.accessMode === "only_me" ||
           body.accessMode === "cloudron_team" ||
@@ -522,13 +522,15 @@ export class StudioServer {
           agentConfig: nextAgentConfig
         };
 
-        const cp = await this.options.timeMachine.initializeFromStarter({
-          starterId,
-          siteName,
-          theme: this.readCurrentTheme(),
-          safeMode: nextConfig.safeMode,
-          publishMode: nextConfig.publishMode
-        });
+        const cp = await this.options.orchestrator.withWorkspaceLock(() =>
+          this.options.timeMachine.initializeFromStarter({
+            starterId,
+            siteName,
+            theme: this.readCurrentTheme(),
+            safeMode: nextConfig.safeMode,
+            publishMode: nextConfig.publishMode
+          })
+        );
 
         nextConfig.publishedCommitSha = cp.sha;
         nextConfig.lastGoodCommitSha = cp.sha;
@@ -631,20 +633,18 @@ export class StudioServer {
         const css = renderThemeCss(theme);
         const config = this.options.getSiteConfig();
 
-        const checkpoint = await this.options.timeMachine.writeRepoFileChecked({
-          relPath: "static/css/theme.css",
-          content: css,
-          safeMode: config.safeMode,
-          publishMode: config.publishMode,
-          trigger: "appearance",
-          subject: `style: Apply "${theme.preset}" appearance (${theme.accent})`
-        });
+        const checkpoint = await this.options.orchestrator.withWorkspaceLock(() =>
+          this.options.timeMachine.writeRepoFileChecked({
+            relPath: "static/css/theme.css",
+            content: css,
+            safeMode: config.safeMode,
+            publishMode: config.publishMode,
+            trigger: "appearance",
+            subject: `style: Apply "${theme.preset}" appearance (${theme.accent})`
+          })
+        );
 
-        if (config.publishMode === "turbo") {
-          config.publishedCommitSha = checkpoint.sha;
-          config.lastGoodCommitSha = checkpoint.sha;
-          this.options.saveSiteConfig(config);
-        }
+        Object.assign(config, this.options.getSiteConfig());
 
         const card = this.options.eventsDb.addActivityCard({
           runId: checkpoint.shortSha,
@@ -678,10 +678,10 @@ export class StudioServer {
       try {
         const config = this.options.getSiteConfig();
         const reqSha = typeof req.body?.sha === "string" ? req.body.sha : undefined;
-        const publishedSha = await this.options.timeMachine.publishCommit(reqSha, config.safeMode);
-        config.publishedCommitSha = publishedSha;
-        config.lastGoodCommitSha = publishedSha;
-        this.options.saveSiteConfig(config);
+        const publishedSha = await this.options.orchestrator.withWorkspaceLock(() =>
+          this.options.timeMachine.publishCommit(reqSha, config.safeMode)
+        );
+        Object.assign(config, this.options.getSiteConfig());
         this.options.eventsDb.resetTrippedCircuits();
         await this.options.onSyncRuntimeConfig();
 
@@ -715,23 +715,22 @@ export class StudioServer {
           return;
         }
         const config = this.options.getSiteConfig();
-        const cp = await this.options.timeMachine.restoreCheckpoint({
-          sha,
-          mode,
-          safeMode: config.safeMode,
-          publishMode: config.publishMode,
-          forcePublish: config.publishMode === "turbo",
-          beforeDatabaseSwap: async () => {
-            await this.options.runtimeBackend.stopService("openresty-preview");
-            await this.options.runtimeBackend.stopService("openresty-live");
-          }
-        });
+        const cp = await this.options.orchestrator.withWorkspaceLock(() =>
+          this.options.timeMachine.restoreCheckpoint({
+            sha,
+            mode,
+            safeMode: config.safeMode,
+            publishMode: config.publishMode,
+            forcePublish: config.publishMode === "turbo",
+            beforeDatabaseSwap: async () => {
+              await this.options.runtimeBackend.stopService("openresty-preview");
+              await this.options.runtimeBackend.stopService("openresty-live");
+              await this.options.runtimeBackend.stopService("openresty-next");
+            }
+          })
+        );
 
-        if (config.publishMode === "turbo") {
-          config.publishedCommitSha = cp.sha;
-          config.lastGoodCommitSha = cp.sha;
-          this.options.saveSiteConfig(config);
-        }
+        Object.assign(config, this.options.getSiteConfig());
         if (mode === "code_and_data") {
           await this.options.onSyncRuntimeConfig();
         }
@@ -1350,21 +1349,20 @@ export class StudioServer {
           return;
         }
 
-        const checkpoint = await this.options.timeMachine.writeRepoFileChecked({
-          relPath,
-          content,
-          safeMode: config.safeMode,
-          publishMode: config.publishMode
-        });
+        const checkpoint = await this.options.orchestrator.withWorkspaceLock(() =>
+          this.options.timeMachine.writeRepoFileChecked({
+            relPath,
+            content,
+            safeMode: config.safeMode,
+            publishMode: config.publishMode
+          })
+        );
 
-        if (config.publishMode === "turbo") {
-          config.publishedCommitSha = checkpoint.sha;
-          config.lastGoodCommitSha = checkpoint.sha;
-          this.options.saveSiteConfig(config);
-        }
+        Object.assign(config, this.options.getSiteConfig());
 
         this.broadcast({ type: "checkpoint", checkpoint });
         this.broadcast({ type: "preview_reload" });
+        void this.options.selfHeal.runPostCommitAutoReview(checkpoint);
         res.json({ ok: true, path: relPath, gate, checkpoint });
       } catch (err) {
         if (err instanceof LuaGateBlockedError) {
@@ -1409,8 +1407,19 @@ export class StudioServer {
       }
     });
 
-    this.app.get("/api/export", async (_req, res) => {
+    this.app.get("/api/export", async (req, res) => {
       try {
+        if (req.query.mode !== undefined) {
+          if (req.query.mode !== "check") {
+            res.status(400).json({ error: "Unknown export mode" });
+            return;
+          }
+          const bundle = await this.options.timeMachine.exportCheckBundle();
+          res.setHeader("content-type", "application/gzip");
+          res.setHeader("content-disposition", 'attachment; filename="aloha-check.tar.gz"');
+          res.send(bundle);
+          return;
+        }
         const config = this.options.getSiteConfig();
         const tarGz = await this.options.timeMachine.exportStandaloneTarGz(config.siteName);
         const slug = config.siteName.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "aloha-app";

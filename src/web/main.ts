@@ -381,10 +381,10 @@ const state: StudioState = {
   obProvider: "gemini",
   obApiKey: "",
   obSiteName: "My ALOHA Site",
-  obStarterId: "portal-auth",
-  obIdea: "Member workspace with authentication, roles, personal projects, tasks, and admin announcements.",
+  obStarterId: "blank",
+  obIdea: "",
   obAccessMode: "only_me",
-  obMailEnabled: true,
+  obMailEnabled: false,
   obSubmitting: false,
 
   expertOpen: false,
@@ -577,6 +577,10 @@ async function loadBootstrap(): Promise<void> {
   try {
     const payload = await studioApi.bootstrap();
     applyBootstrapPayload(payload);
+    if (!payload.config.onboarded && payload.config.starterId === "blank" &&
+        payload.checkpoints.length === 1 && !localStorage.getItem("aloha-setup-skipped")) {
+      state.modal = { kind: "onboarding", step: 1 };
+    }
     state.phase = "ready";
     renderRoot();
     connectWebSocket();
@@ -3996,6 +4000,10 @@ function renderShareAiTab(main: HTMLElement): void {
                 <span>Lua Sandbox Safe Mode (blocks <code class="mono">ffi</code> / <code class="mono">os.execute</code>)</span>
               </label>
               <label class="check-row">
+                <input id="settings-agent-review" type="checkbox" ${config.agentConfig.agentReviewEnabled ? "checked" : ""} />
+                <span>Let the AI review and fix saved code. Sends code to your agent and may incur costs. Turbo publishes fixes automatically.</span>
+              </label>
+              <label class="check-row">
                 <input id="settings-mail-enabled" type="checkbox" ${config.mailEnabled ? "checked" : ""} />
                 <span>Enable Cloudron Mail</span>
               </label>
@@ -4078,7 +4086,11 @@ function renderShareAiTab(main: HTMLElement): void {
           </div>
           <button id="btn-download-tar" type="button" class="btn">
             ${icon("download", 14)}
-            <span>Download .tar.gz</span>
+            <span>App + database</span>
+          </button>
+          <button id="btn-download-check" type="button" class="btn" title="Saved Lua and EtLua source with a compile check, without the database">
+            ${icon("download", 14)}
+            <span>Kernbox check · code only</span>
           </button>
         </section>
       </div>
@@ -4155,7 +4167,11 @@ function renderShareAiTab(main: HTMLElement): void {
     const mailEnabled = (document.getElementById("settings-mail-enabled") as HTMLInputElement).checked;
 
     try {
-      const res = await studioApi.saveSettings({ siteName, allowedInternalHosts, safeMode, mailEnabled });
+      const agentReviewEnabled = (document.getElementById("settings-agent-review") as HTMLInputElement).checked;
+      const res = await studioApi.saveSettings({
+        siteName, allowedInternalHosts, safeMode, mailEnabled,
+        agentConfig: { agentReviewEnabled, ...(agentReviewEnabled ? { autoReviewEnabled: true } : {}) }
+      });
       b.config = res.config;
       renderTopbar();
       renderMainBody();
@@ -4198,15 +4214,17 @@ function renderShareAiTab(main: HTMLElement): void {
     });
   });
 
-  document.getElementById("btn-download-tar")?.addEventListener("click", async () => {
+  async function downloadArchive(mode: "full" | "check") {
     try {
-      const { blob, filename } = await studioApi.downloadStandaloneArchive();
+      const { blob, filename } = await studioApi.downloadStandaloneArchive(mode);
       triggerBlobDownload(blob, filename);
       addToast(`Downloading ${filename}…`, "success");
     } catch (err) {
       addToast(err instanceof Error ? err.message : "Export archive failed.", "danger");
     }
-  });
+  }
+  document.getElementById("btn-download-tar")?.addEventListener("click", () => downloadArchive("full"));
+  document.getElementById("btn-download-check")?.addEventListener("click", () => downloadArchive("check"));
 }
 
 // ==================== EXPERT MODE DRAWER (</>) ====================
@@ -5509,6 +5527,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
   ];
 
   const templates = [
+    { id: "blank", title: "Start from scratch", idea: "" },
     {
       id: "portal-auth",
       title: "Member Portal & Projects",
@@ -5523,11 +5542,6 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
       id: "mail-helpdesk",
       title: "Mail Helpdesk & Tickets",
       idea: "Support inbox that turns incoming emails at /_hooks/mail into tracked tickets with threaded agent replies."
-    },
-    {
-      id: "blank",
-      title: "Custom App",
-      idea: ""
     }
   ];
 
@@ -5618,7 +5632,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
 
             <label class="field">
               <span class="field-label">What should your app do?</span>
-              <textarea id="ob-idea-text" class="textarea" rows="3" placeholder="Describe pages, forms, tables, or email notifications…">${escapeHtml(state.obIdea)}</textarea>
+              <textarea id="ob-idea-text" class="textarea" rows="3" placeholder="Who will use it? What should they do first? Describe the look you want…">${escapeHtml(state.obIdea)}</textarea>
             </label>
 
             <div class="field">
@@ -5677,6 +5691,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
   `;
 
   document.getElementById("ob-skip-btn")?.addEventListener("click", () => {
+    localStorage.setItem("aloha-setup-skipped", "1");
     state.modal = { kind: "none" };
     renderModal();
   });
@@ -5714,7 +5729,9 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
         const id = btn.dataset.obTpl ?? "blank";
         state.obStarterId = id;
         const found = templates.find((t) => t.id === id);
-        if (found && found.idea) state.obIdea = found.idea;
+        if (found && (!state.obIdea.trim() || templates.some(t => t.idea === state.obIdea))) {
+          state.obIdea = found.idea;
+        }
         renderModal();
       });
     });

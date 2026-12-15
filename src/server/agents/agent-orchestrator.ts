@@ -26,6 +26,7 @@ export interface AgentRunInput {
   modelOverride?: string;
   subjectHint?: string;
   simulateFailure?: boolean;
+  expectedSha?: string;
 }
 
 export interface AgentRunOutcome {
@@ -40,6 +41,7 @@ export interface AgentRunOutcome {
 export type OrchestratorBroadcaster = (event: Record<string, unknown>) => void;
 
 export class AgentOrchestrator {
+  private workspaceLocked = false;
   private mutex: Promise<void> = Promise.resolve();
   private activeRunId: string | null = null;
   private onCheckpointCreated?: (checkpoint: CheckpointSummary) => void;
@@ -55,6 +57,7 @@ export class AgentOrchestrator {
       toolsDir: string;
       getSiteConfig: () => SiteConfig;
       saveSiteConfig: (cfg: SiteConfig) => void;
+      checkPreview: () => Promise<boolean>;
       onReloadPreview: () => Promise<void>;
       broadcast: OrchestratorBroadcaster;
     }
@@ -65,7 +68,7 @@ export class AgentOrchestrator {
   }
 
   isBusy(): boolean {
-    return this.activeRunId !== null;
+    return this.workspaceLocked;
   }
 
   getActiveRunId(): string | null {
@@ -124,13 +127,25 @@ export class AgentOrchestrator {
     }
     parts.push(
       `\nSite context: siteName="${config.siteName}", accessMode="${config.accessMode}", ` +
-        `safeMode=${config.safeMode}, mailEnabled=${config.mailEnabled}. Use aloha.* Lua modules and ALOHA UI Kit tokens.`
+        `safeMode=${config.safeMode}, mailEnabled=${config.mailEnabled}. Use aloha.* Lua modules. Design for the requested audience and task. The starter layout, colors, typography and components are optional. Preserve existing custom design unless asked to redesign. Keep app-specific CSS in static/css/app.css.\n` +
+        `Test the preview with aloha-ui. For browser checks, save ui-checks.json as an array of local GET pages, e.g. [{"path":"/","visible":"main"}]. Optional click (CSS selector) precedes visible (CSS selector) and text assertions. Test a real feature. Studio runs these checks at mobile and desktop widths before publication.`
     );
     return parts.join("\n");
   }
 
   enqueueRun(input: AgentRunInput): Promise<AgentRunOutcome> {
-    const next = this.mutex.then(() => this.executeRun(input));
+    return this.withWorkspaceLock(() => this.executeRun(input));
+  }
+
+  withWorkspaceLock<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.mutex.then(async () => {
+      this.workspaceLocked = true;
+      try {
+        return await work();
+      } finally {
+        this.workspaceLocked = false;
+      }
+    });
     this.mutex = next.then(
       () => undefined,
       () => undefined
@@ -142,6 +157,14 @@ export class AgentOrchestrator {
     const config = this.deps.getSiteConfig();
     const { agentConfig } = config;
     const chosenModel = input.modelOverride || agentConfig.builderModel;
+
+    // Check after waiting for the queue, before spending money or touching files.
+    if (input.expectedSha && !(await this.deps.timeMachine.isCleanCheckpoint(input.expectedSha))) {
+      throw new Error("Workspace changed since this checkpoint. Automatic edit skipped.");
+    }
+    if (input.trigger === "auto-review" && (!agentConfig.autoReviewEnabled || !agentConfig.agentReviewEnabled)) {
+      throw new Error("Agent review disabled.");
+    }
 
     const run = this.deps.eventsDb.createAgentRun({
       adapter: agentConfig.adapter,
@@ -200,7 +223,7 @@ export class AgentOrchestrator {
       `Using ${agentConfig.adapter} · ${chosenModel}`
     );
 
-    let summaryText = "Applied your requested updates.";
+    let summaryText = input.trigger === "auto-review" ? "Review completed." : "Applied your requested updates.";
     let recordedCostUsd = 0;
 
     try {
@@ -343,7 +366,11 @@ export class AgentOrchestrator {
         }
       }
 
-      // Run < 20 ms Pre-Serve Lua & Template Gate
+      // The proxy already records Direct LLM usage, including reviews without edits.
+      if (agentConfig.adapter !== "direct-llm" && recordedCostUsd > 0) {
+        this.deps.eventsDb.recordUsage(run.id, agentConfig.provider, chosenModel, recordedCostUsd);
+      }
+
       const gate = await validateAppDirectory(repoDir, { safeMode: config.safeMode });
       if (!gate.passed) {
         const blockMsg = gate.blocks.map((b) => `${b.file}:${b.line ?? 1} ${b.message}`).join("; ");
@@ -357,6 +384,21 @@ export class AgentOrchestrator {
         gate.warnings.length > 0 ? `${gate.warnings.length} style hint(s)` : "Zero issues detected"
       );
 
+      if (input.trigger !== "user-prompt") {
+        if (!(await this.deps.timeMachine.hasWorkspaceChanges())) {
+          if (input.trigger === "self-heal") throw new Error("Repair produced no code change.");
+          this.deps.eventsDb.finishAgentRun(run.id, "completed", recordedCostUsd);
+          this.emitBudget(config);
+          this.appendCoordinationLog(`END run=${run.id} unchanged`);
+          this.activeRunId = null;
+          this.deps.broadcast({ type: "run_end", runId: run.id, status: "completed", costUsd: recordedCostUsd, summary: summaryText });
+          return { runId: run.id, ok: true, summary: summaryText, costUsd: recordedCostUsd };
+        }
+      }
+      if (!(await this.deps.checkPreview())) {
+        throw new Error("Agent edit failed the preview homepage smoke test.");
+      }
+
       const subjectPrefix = input.trigger === "auto-review" ? "[auto-review] " : "";
       const rawSubject = input.subjectHint || input.prompt.split(/\r?\n/)[0].slice(0, 72) || "Update app";
       const checkpoint = await this.deps.timeMachine.createCheckpoint({
@@ -366,19 +408,13 @@ export class AgentOrchestrator {
         trigger: input.trigger,
         costUsd: recordedCostUsd,
         safeMode: config.safeMode,
-        publishMode: config.publishMode
+        publishMode: config.publishMode === "safe" ? "safe" : this.deps.getSiteConfig().publishMode
       });
 
-      if (recordedCostUsd > 0) {
-        this.deps.eventsDb.recordUsage(run.id, agentConfig.provider, chosenModel, recordedCostUsd);
-      }
       this.deps.eventsDb.finishAgentRun(run.id, "completed", recordedCostUsd);
 
       const updatedConfig = this.deps.getSiteConfig();
-      if (updatedConfig.publishMode === "turbo") {
-        updatedConfig.publishedCommitSha = checkpoint.sha;
-        updatedConfig.lastGoodCommitSha = checkpoint.sha;
-        this.deps.saveSiteConfig(updatedConfig);
+      if (checkpoint.isPublished) {
         this.deps.broadcast({ type: "config", config: updatedConfig });
       }
 
@@ -398,7 +434,7 @@ export class AgentOrchestrator {
         summary: summaryText
       });
 
-      if (this.onCheckpointCreated && !checkpoint.subject.startsWith("[auto-review]") && input.trigger !== "auto-review") {
+      if (this.onCheckpointCreated && input.trigger !== "auto-review") {
         this.onCheckpointCreated(checkpoint);
       }
 

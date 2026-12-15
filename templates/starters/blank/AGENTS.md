@@ -1,15 +1,27 @@
 # ALOHA App Agent Guide (`blank`)
 
+## Product and design
+Start with the person's goal, audience, first action and visual preferences. Ask about important gaps. Keep a custom design intact unless the person requests a redesign. Replace sample copy and structures that do not suit this app. Navigation, cards, grids, type, colors and component classes are optional. Put custom styles in `static/css/app.css`, loaded last. Studio rewrites `theme.css` on appearance changes.
+
+## Test the running app
+Use `aloha-ui` in the app directory to test the preview in Firefox at 390 and 1366 pixels. Save meaningful flows in `ui-checks.json` for automatic checks before publication. Example for a page with a menu toggle and panel
+
+```json
+[{"path":"/","click":"#menu-toggle","visible":"#menu-panel","text":"Projects"}]
+```
+
+Use local paths. Only GET and HEAD are supported. Optional click comes before visibility and text checks. Use read-only actions because preview and live share data. Studio saves versions. Do not run Git commands yourself.
+
 You are shaping a live **ALOHA Stack** web application (**A**gents, **L**apis/Lua, **O**penResty, **H**TMX, **A**lpine.js) hosted in **ALOHA Studio** on Cloudron.
-Every edit to `.lua`, `.etlua`, or `static/` takes effect immediately (`code_cache = "off"`).
+Every edit to `.lua`, `.etlua`, or `static/` takes effect in preview immediately (`code_cache = "off"`).
 
 ## File Map
 - `config.lua` — Lapis 1.20 config (`ALOHA_DB_PATH` SQLite WAL default or `CLOUDRON_POSTGRESQL_URL` PostgreSQL, `ALOHA_SESSION_SECRET`, `code_cache = "off"`).
 - `app.lua` — Plain Lua Lapis routes and database setup (`aloha.db`, `aloha.errors`, `aloha.auth` CSRF).
-- `views/layout.etlua` — Shared HTML shell loading `/static/css/{theme,base,components}.css` and `/static/vendor/{htmx,alpine}.min.js`.
+- `views/layout.etlua` — Shared HTML shell loading `/static/css/{theme,app}.css` and `/static/vendor/{htmx,alpine}.min.js`.
 - `views/index.etlua` — Main landing page.
-- `static/css/theme.css` — ALOHA UI Kit tokens (the **only** file allowed to contain `#hex` colors).
-- `static/css/base.css` & `static/css/components.css` — Shared UI Kit styles using `var(--aloha-*)`.
+- `static/css/theme.css` — ALOHA UI Kit tokens.
+- `static/css/base.css` & `static/css/components.css` — Optional UI Kit styles using `var(--aloha-*)`.
 
 ## Strict Safe Mode & Lapis 1.20 Rules
 1. Plain Lua ONLY (`local lapis = require("lapis")`, `app:get(...)`, `app:post(...)`, `app:delete(...)`, `app:put(...)`). Never write MoonScript.

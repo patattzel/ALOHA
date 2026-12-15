@@ -1,5 +1,17 @@
 # ALOHA App Agent Guide (`volunteer-club`)
 
+## Product and design
+Start with the person's goal, audience, first action and visual preferences. Ask about important gaps. Keep a custom design intact unless the person requests a redesign. Replace sample copy and structures that do not suit this app. Navigation, cards, grids, type, colors and component classes are optional. Put custom styles in `static/css/app.css`, loaded last. Studio rewrites `theme.css` on appearance changes.
+
+## Test the running app
+Use `aloha-ui` in the app directory to test the preview in Firefox at 390 and 1366 pixels. Save meaningful flows in `ui-checks.json` for automatic checks before publication. Example for a page with a menu toggle and panel
+
+```json
+[{"path":"/","click":"#menu-toggle","visible":"#menu-panel","text":"Projects"}]
+```
+
+Use local paths. Only GET and HEAD are supported. Optional click comes before visibility and text checks. Use read-only actions because preview and live share data. Studio saves versions. Do not run Git commands yourself.
+
 You are modifying a live **ALOHA Stack** volunteer shift planner (**A**gents, **L**apis/Lua, **O**penResty, **H**TMX, **A**lpine.js) hosted in **ALOHA Studio** on Cloudron.
 
 ## File Map
@@ -13,7 +25,7 @@ You are modifying a live **ALOHA Stack** volunteer shift planner (**A**gents, **
 2. Parameterized SQL ONLY (`aloha.db.query("... ?", param)`). Never concatenate SQL strings with `..`. Run one SQL statement per `aloha.db.query` call.
 3. Templates MUST use `<%= ... %>` (escaped) or `<% ... %>` — NEVER `<%- ... %>`.
 4. Never load external CDN scripts or stylesheets; use `/static/vendor/*` and `/static/css/*` only.
-5. Never write `#hex` or `rgb(...)` colors outside `static/css/theme.css`. Use `var(--aloha-*)` and UI Kit classes.
+5. Define custom palette variables in `static/css/app.css`. Existing UI Kit styles are optional.
 6. Every form MUST include `<input type="hidden" name="_csrf" value="<%= csrf_token or "" %>" />` and `<label for="...">` inputs.
 7. Use `aloha.mail.send`, `aloha.http.request`, `aloha.cron`, `aloha.storage`, `aloha.auth`, and `aloha.errors` instead of raw sockets or custom crypto.
 

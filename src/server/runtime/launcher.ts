@@ -7,7 +7,7 @@ import { runAcpSession, type AcpRunResult } from "../agents/acp-adapter.js";
 const PTY_BRIDGE_PATH = resolve(fileURLToPath(new URL("../../../scripts/pty-bridge.py", import.meta.url)));
 
 export interface RuntimeServiceSpec {
-  id: "openresty-preview" | "openresty-live";
+  id: "openresty-preview" | "openresty-live" | "openresty-next";
   command: string;
   args: string[];
   cwd: string;
@@ -285,6 +285,7 @@ export class SocketLauncherBackend implements RuntimeBackend {
 
   async shutdown(): Promise<void> {
     await this.stopService("openresty-preview").catch(() => undefined);
+    await this.stopService("openresty-next").catch(() => undefined);
     await this.stopService("openresty-live").catch(() => undefined);
   }
 }
@@ -515,6 +516,6 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
       }
     }
     this.terminals.clear();
-    await Promise.all([this.stopService("openresty-preview"), this.stopService("openresty-live")]);
+    await Promise.all([this.stopService("openresty-preview"), this.stopService("openresty-live"), this.stopService("openresty-next")]);
   }
 }

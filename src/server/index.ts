@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { cpSync, rmSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import http from "node:http";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,7 +12,7 @@ import { DataInspector } from "./data-inspector.js";
 import { EventsDb } from "./db/events-db.js";
 import { SelfHealService } from "./loops/self-heal.js";
 import { LocalDirectRuntimeBackend, SocketLauncherBackend, type RuntimeBackend } from "./runtime/launcher.js";
-import { OpenRestyManager } from "./runtime/openresty-manager.js";
+import { OpenRestyManager, type OpenRestyInstanceConfig } from "./runtime/openresty-manager.js";
 import { LlmProxyServer, type LlmProxyUpstreamUrls } from "./security/llm-proxy.js";
 import { StudioAuth } from "./security/studio-auth.js";
 import { SecretVault } from "./security/vault.js";
@@ -88,7 +88,7 @@ function buildDefaultConfig(env: NodeJS.ProcessEnv, studioOrigin: string, liveOr
   return {
     siteName: env.CLOUDRON_APP_TITLE || "My ALOHA Site",
     onboarded: false,
-    starterId: "portal-auth",
+    starterId: "blank",
     accessMode: "public",
     publishMode: "safe",
     safeMode: safeModeDefault,
@@ -113,21 +113,19 @@ function buildDefaultConfig(env: NodeJS.ProcessEnv, studioOrigin: string, liveOr
   };
 }
 
-function probeUnixHealth(socketPath: string): Promise<boolean> {
+function probeUnixHealth(socketPath: string, path = "/__aloha_internal_health"): Promise<boolean> {
   if (!existsSync(socketPath)) return Promise.resolve(false);
   return new Promise((resolvePromise) => {
     const req = http.request(
-      { socketPath, path: "/__aloha_internal_health", method: "GET", timeout: 1500 },
+      { socketPath, path, agent: false, method: "GET", signal: AbortSignal.timeout(3000) },
       (res) => {
+        res.once("error", () => resolvePromise(false));
+        res.once("end", () => resolvePromise(res.complete &&
+          (res.statusCode === 200 || (path === "/" && res.statusCode === 302))));
         res.resume();
-        resolvePromise(res.statusCode === 200);
       }
     );
     req.on("error", () => resolvePromise(false));
-    req.on("timeout", () => {
-      req.destroy();
-      resolvePromise(false);
-    });
     req.end();
   });
 }
@@ -263,7 +261,41 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     }
   });
 
+  const slots = [
+    { id: "openresty-live", socketPath: liveSocketPath, runtimeDir: join(runDir, "nginx-live"), appRoot: join(publishedDir, "blue") },
+    { id: "openresty-next", socketPath: join(runDir, "sockets", "next.sock"), runtimeDir: join(runDir, "nginx-next"), appRoot: join(publishedDir, "green") }
+  ] as const;
+  let active: typeof slots[number] | undefined;
   const timeMachine = new TimeMachine({
+    activateRelease: async (tree, sha) => {
+      const candidate = active === slots[0] ? slots[1] : slots[0];
+      await appRouter?.waitUntilIdle(candidate.socketPath);
+      await runtimeBackend.stopService(candidate.id);
+      rmSync(candidate.socketPath, { force: true });
+      rmSync(candidate.appRoot, { recursive: true, force: true });
+      cpSync(tree, candidate.appRoot, { recursive: true });
+      timeMachine.setReadOnlyGroupAccess(candidate.appRoot);
+      try {
+        await startInstance(candidate);
+        if (active && !(await probeUnixHealth(candidate.socketPath, "/"))) {
+          throw new Error("Candidate homepage failed. The live version was not replaced.");
+        }
+        // An already published SHA must also come back up if Firefox is unavailable.
+        if (active && existsSync(join(candidate.appRoot, "ui-checks.json"))) {
+          await checkUi(candidate.appRoot, candidate.socketPath);
+        }
+        const cfg = getSiteConfig();
+        if (cfg.publishedCommitSha !== sha) {
+          cfg.lastGoodCommitSha = cfg.publishedCommitSha || sha;
+          cfg.publishedCommitSha = sha;
+          saveSiteConfig(cfg);
+        }
+        active = candidate;
+      } catch (err) {
+        await runtimeBackend.stopService(candidate.id);
+        throw err;
+      }
+    },
     appRepoDir,
     publishedDir,
     appDbPath,
@@ -279,13 +311,33 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     : new LocalDirectRuntimeBackend();
   const openresty = new OpenRestyManager(runtimeBackend);
 
+  const checkUi = async (root: string, socketPath: string) => {
+    const result = await runtimeBackend.runShortTask({
+      command: join(REPO_ROOT, "scripts", "aloha-ui.mjs"),
+      args: [socketPath],
+      cwd: root,
+      env: { PATH: process.env.PATH!, HOME: process.env.HOME || "/tmp" },
+      timeoutMs: 60_000
+    });
+    if (result.timedOut || result.exitCode !== 0) {
+      throw new Error("UI checks failed. Live version unchanged. " + result.stderr.slice(0, 500));
+    }
+  };
+
   const syncOpenResty = async () => {
-    const cfg = getSiteConfig();
-    await openresty.startOrReload({
+    await startInstance({
       id: "openresty-preview",
       socketPath: previewSocketPath,
       runtimeDir: join(runDir, "nginx-preview"),
-      appRoot: appRepoDir,
+      appRoot: appRepoDir
+    });
+    if (active) await startInstance(active);
+  };
+
+  const startInstance = async (slot: Pick<OpenRestyInstanceConfig, "id" | "socketPath" | "runtimeDir" | "appRoot">) => {
+    const cfg = getSiteConfig();
+    await openresty.startOrReload({
+      ...slot,
       luaSdkDir: join(REPO_ROOT, "lua"),
       dbPath: appDbPath,
       uploadsDir,
@@ -296,24 +348,6 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       siteName: cfg.siteName,
       safeMode: cfg.safeMode,
       codeCache: "off",
-      postgresUrl: env.CLOUDRON_POSTGRESQL_URL,
-      liveOriginUrl: liveOriginResolved
-    });
-    await openresty.startOrReload({
-      id: "openresty-live",
-      socketPath: liveSocketPath,
-      runtimeDir: join(runDir, "nginx-live"),
-      appRoot: publishedDir,
-      luaSdkDir: join(REPO_ROOT, "lua"),
-      dbPath: appDbPath,
-      uploadsDir,
-      bridgeSocketPath,
-      bridgeToken,
-      cronToken,
-      sessionSecret: appSessionSecret,
-      siteName: cfg.siteName,
-      safeMode: cfg.safeMode,
-      codeCache: cfg.publishMode === "turbo" ? "off" : "on",
       postgresUrl: env.CLOUDRON_POSTGRESQL_URL,
       liveOriginUrl: liveOriginResolved
     });
@@ -349,8 +383,10 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       cfg.publishedCommitSha = initialCp.sha;
       cfg.lastGoodCommitSha = initialCp.sha;
       saveSiteConfig(cfg);
-    } else if (!existsSync(join(publishedDir, "app.lua"))) {
-      await timeMachine.syncPublishedFromRepo(getSiteConfig().safeMode);
+    } else {
+      // Recover the last publication, never an unfinished edit or unpublished HEAD.
+      const cfg = getSiteConfig();
+      await timeMachine.publishCommit(cfg.publishedCommitSha ?? undefined, cfg.safeMode);
     }
 
     const dataInspector = new DataInspector(appDbPath);
@@ -365,18 +401,22 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       toolsDir,
       getSiteConfig,
       saveSiteConfig,
+      checkPreview: async () => {
+        if (!(await probeUnixHealth(previewSocketPath, "/"))) return false;
+        if (getSiteConfig().publishMode === "safe" && existsSync(join(appRepoDir, "ui-checks.json"))) {
+          await checkUi(appRepoDir, previewSocketPath);
+        }
+        return true;
+      },
       onReloadPreview: async () => {
         await openresty.reloadCodeOrConfig("openresty-preview");
-        if (getSiteConfig().publishMode === "turbo") {
-          await openresty.reloadCodeOrConfig("openresty-live");
-        }
       },
       broadcast: (ev) => {
         studioServerRef?.broadcast(ev);
       }
     });
 
-    let lastRepoEditAt = 0;
+    let editRevision = 0;
 
     const selfHeal = new SelfHealService({
       eventsDb,
@@ -388,7 +428,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       broadcast: (ev) => {
         studioServerRef?.broadcast(ev);
       },
-      isWorkspaceActivelyEdited: () => Date.now() - lastRepoEditAt < 90_000
+      isWorkspaceActivelyEdited: () => orchestrator.isBusy()
     });
 
     orchestrator.setPostCommitHook((cp) => {
@@ -403,7 +443,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         statusCode: number;
         errorClass: string;
         message: string;
-        instanceId?: "openresty-preview" | "openresty-live";
+        instanceId?: "openresty-preview" | "openresty-live" | "openresty-next";
       }) => {
         void selfHeal.reportError({
           source: err.source,
@@ -411,7 +451,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
           statusCode: err.statusCode,
           errorClass: err.errorClass,
           message: err.message,
-          observeOnly: err.instanceId === "openresty-preview"
+          observeOnly: err.instanceId !== active?.id
         });
       }
     );
@@ -420,7 +460,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       host,
       port: requestedLivePort,
       previewSocketPath,
-      liveSocketPath,
+      getLiveSocketPath: () => active!.socketPath,
       studioAuth,
       vault,
       selfHeal,
@@ -472,7 +512,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       liveAppHandler: appRouter.getExpressApp(),
       getOpenRestySocketsHealth: async () => ({
         preview: await probeUnixHealth(previewSocketPath),
-        live: await probeUnixHealth(liveSocketPath)
+        live: await probeUnixHealth(active!.socketPath)
       })
     });
     studioServerRef = studioServer;
@@ -500,6 +540,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
           !name ||
           name.startsWith(".git") ||
           name.startsWith(".aloha-context") ||
+          name === ".aloha-agents.log" ||
           name.startsWith(".agents") ||
           name.endsWith("~") ||
           name.endsWith(".swp") ||
@@ -507,31 +548,36 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         ) {
           return;
         }
-        lastRepoEditAt = Date.now();
+        const revision = ++editRevision;
+        const external = !orchestrator.isBusy();
         if (reloadDebounce) clearTimeout(reloadDebounce);
         reloadDebounce = setTimeout(() => {
           reloadDebounce = null;
-          const probeReq = http.request(
-            {
-              socketPath: previewSocketPath,
-              path: "/",
-              method: "GET",
-              timeout: 1500
-            },
-            (probeRes) => {
-              probeRes.resume();
-              if ((probeRes.statusCode ?? 500) < 500) {
-                void selfHeal.resolveAllErrors().catch(() => undefined);
-                studioServerRef?.broadcast({ type: "preview_reload" });
-              }
-            }
-          );
-          probeReq.on("error", () => {
-            // preview still restarting/invalid; keep last good preview visible
+          void (async () => {
+            if (!(await probeUnixHealth(previewSocketPath, "/")) || revision !== editRevision) return;
+            studioServerRef?.broadcast({ type: "preview_reload" });
+            // Terminal agents write directly to the repo, outside the normal agent queue.
+            if (!external || !/\.(?:lua|etlua|css|js|html|svg|json)$/i.test(name)) return;
+            const cp = await orchestrator.withWorkspaceLock(async () => {
+              if (revision !== editRevision || !(await timeMachine.hasWorkspaceChanges())) return;
+              const cfg = getSiteConfig();
+              return timeMachine.createCheckpoint({
+                subject: "Save terminal edits", trigger: "terminal", agent: "terminal", model: "unknown",
+                costUsd: 0, safeMode: cfg.safeMode, publishMode: cfg.publishMode
+              });
+            });
+            if (!cp) return;
+            studioServerRef?.broadcast({ type: "checkpoint", checkpoint: cp });
+            studioServerRef?.broadcast({ type: "config", config: getSiteConfig() });
+            await selfHeal.runPostCommitAutoReview(cp);
+          })().catch(err => {
+            const card = eventsDb.addActivityCard({
+              runId: "terminal", kind: "error", title: "Terminal edit could not be released",
+              detail: err instanceof Error ? err.message : String(err)
+            });
+            studioServerRef?.broadcast({ type: "card", card });
           });
-          probeReq.on("timeout", () => probeReq.destroy());
-          probeReq.end();
-        }, 900);
+        }, 1200);
         reloadDebounce.unref?.();
       });
     } catch {

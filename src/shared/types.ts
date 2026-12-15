@@ -73,6 +73,7 @@ export interface AgentConfig {
   customBaseUrl?: string;
   customCommand?: string;
   autoReviewEnabled: boolean;
+  agentReviewEnabled?: boolean;
   autoHealEnabled: boolean;
 }
 

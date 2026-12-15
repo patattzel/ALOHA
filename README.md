@@ -1,6 +1,6 @@
 # ALOHA Studio for Cloudron
 
-> **Status:** Complete Phase 1–3 MVP implementation — Cloudron 10+ Community App with Dual-Origin Isolation, 2-User Privilege Separation, Turnkey Complex Auth (`aloha.auth`), Code + DB Time Machine, Zero-Cost Appearance Studio, and Hardened Self-Healing.
+> **Experimental.** [Design review, release behavior, UI tests and Kernbox](docs/aloha-review.md). New sites start with a minimal page. Existing sites keep their templates. Visitors stay on the published version during edits, even in Turbo.
 
 **ALOHA Studio** brings **André Staltz’s ALOHA Stack** (**A**gents, **L**apis/Lua, **O**penResty, **H**TMX, **A**lpine.js) to **Cloudron 10+** as a **Community App** designed for **non-programmers** — while giving developers full **Expert Mode**, **bring-your-own LLM CLI**, **defense-in-depth security**, **Code + Database Time Machine versioning**, and **100% native Cloudron backups, mail, databases, and SSO**.
 
@@ -36,6 +36,7 @@ Prerequisites: Node.js 22+ (24 LTS in Docker/CI), OpenResty + LuaJIT + LuaRocks 
 
 ```bash
 npm ci
+node node_modules/playwright-core/cli.js install --with-deps firefox
 npm run typecheck
 npm test
 npm run build
@@ -46,7 +47,7 @@ Start locally (dev mode with local sign-in):
 
 ```bash
 ALOHA_DEV_AUTH=1 ALOHA_DATA_DIR=./data ALOHA_RUN_DIR=/tmp/aloha-run npm run start
-# Studio UI:  http://127.0.0.1:3000
+# Studio UI:  http://127.0.0.1:3000/_studio/
 # Live Site:  http://127.0.0.1:3001
 ```
 
