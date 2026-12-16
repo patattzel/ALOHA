@@ -7,7 +7,7 @@ import { runAcpSession, type AcpRunResult } from "../agents/acp-adapter.js";
 const PTY_BRIDGE_PATH = resolve(fileURLToPath(new URL("../../../scripts/pty-bridge.py", import.meta.url)));
 
 export interface RuntimeServiceSpec {
-  id: "openresty-preview" | "openresty-live" | "openresty-next";
+  id: "openresty-test" | "openresty-preview" | "openresty-live" | "openresty-next";
   command: string;
   args: string[];
   cwd: string;
@@ -284,6 +284,7 @@ export class SocketLauncherBackend implements RuntimeBackend {
   }
 
   async shutdown(): Promise<void> {
+    await this.stopService("openresty-test").catch(() => undefined);
     await this.stopService("openresty-preview").catch(() => undefined);
     await this.stopService("openresty-next").catch(() => undefined);
     await this.stopService("openresty-live").catch(() => undefined);
@@ -302,7 +303,7 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
     await this.stopService(spec.id);
     const child = spawn(spec.command, spec.args, {
       cwd: spec.cwd,
-      env: { ...process.env, ...spec.env },
+      env: { PATH: process.env.PATH, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH, LUA_PATH: process.env.LUA_PATH, LUA_CPATH: process.env.LUA_CPATH, ...spec.env },
       stdio: ["pipe", "pipe", "pipe"]
     });
     child.stdout.on("data", () => undefined);
@@ -516,6 +517,6 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
       }
     }
     this.terminals.clear();
-    await Promise.all([this.stopService("openresty-preview"), this.stopService("openresty-live"), this.stopService("openresty-next")]);
+    await Promise.all([this.stopService("openresty-test"), this.stopService("openresty-preview"), this.stopService("openresty-live"), this.stopService("openresty-next")]);
   }
 }

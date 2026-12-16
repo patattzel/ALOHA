@@ -220,6 +220,7 @@ export interface LuaGateResult {
 }
 
 export interface StudioBootstrapPayload {
+  kernboxEnabled: boolean;
   user: {
     id: string;
     username: string;

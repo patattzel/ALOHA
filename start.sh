@@ -26,7 +26,10 @@ if [ ! -f "${DATA_DIR}/agent-home/.bashrc" ]; then
   printf '%s\n' "export PS1='\[\e[38;5;43m\]aloha\[\e[0m\]:\[\e[38;5;249m\]\W\[\e[0m\]\$ '" > "${DATA_DIR}/agent-home/.bashrc"
   chmod 0600 "${DATA_DIR}/agent-home/.bashrc"
 fi
-install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${DATA_DIR}/app" "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
+install -d -m 0751 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${DATA_DIR}/app"
+install -d -m 2770 -o "${CLOUDRON_UID}" -g "${AGENT_GID}" "${DATA_DIR}/app/repo" "${DATA_DIR}/app/preview"
+install -d -m 2750 -o "${CLOUDRON_UID}" -g aloha-test "${DATA_DIR}/app/checks"
+install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
 install -d -m 2750 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${DATA_DIR}/app/published"
 
 # Migrate any legacy .git directory out of app/repo into Studio-owned 0700 storage
@@ -40,8 +43,9 @@ fi
 chown -R "${CLOUDRON_UID}:${CLOUDRON_GID}" "${DATA_DIR}/studio"
 chown -R "${CLOUDRON_UID}:${APP_GID}" "${DATA_DIR}/tools" "${DATA_DIR}/app/published"
 chown -R "${AGENT_UID}:${AGENT_GID}" "${DATA_DIR}/agent-home"
-chown -R "${APP_UID}:${APP_GID}" "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
-chmod g+s "${DATA_DIR}/app" "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads" "${DATA_DIR}/app/published"
+chown -R "${CLOUDRON_UID}:${AGENT_GID}" "${DATA_DIR}/app/repo"
+chown -R "${APP_UID}:${APP_GID}" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
+chmod g+s "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads" "${DATA_DIR}/app/published"
 chmod -R g+rwX "${DATA_DIR}/app/repo" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
 
 # Pre-create SQLite WAL databases if absent so Cloudron sqlite localstorage backup never fails on fresh installs
@@ -59,9 +63,12 @@ fi
 # Ephemeral /run & /tmp directories for --read-only rootfs compatibility
 install -d -m 0755 -o root -g root "${RUN_DIR}"
 install -d -m 2750 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${RUN_DIR}/bridge"
-install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${RUN_DIR}/sockets" "${RUN_DIR}/nginx-preview" "${RUN_DIR}/nginx-live" "${RUN_DIR}/nginx-next"
+install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${RUN_DIR}/live-sockets" "${RUN_DIR}/nginx-live" "${RUN_DIR}/nginx-next"
+install -d -m 2770 -o "${CLOUDRON_UID}" -g "${AGENT_GID}" "${RUN_DIR}/sockets" "${RUN_DIR}/nginx-preview"
+install -d -m 2770 -o "${CLOUDRON_UID}" -g aloha-test "${RUN_DIR}/checks" "${RUN_DIR}/nginx-test"
 install -d -m 0700 -o "${CLOUDRON_UID}" -g "${CLOUDRON_GID}" /tmp/node-compile-cache
 install -d -m 0700 -o "${AGENT_UID}" -g "${AGENT_GID}" /tmp/aloha-agent-cache
+install -d -m 0700 -o aloha-test -g aloha-test /tmp/aloha-test
 
 export ALOHA_DATA_DIR="${DATA_DIR}"
 export ALOHA_RUN_DIR="${RUN_DIR}"
@@ -101,7 +108,7 @@ done
 HOME="${DATA_DIR}/studio" setpriv \
   --reuid="${CLOUDRON_UID}" \
   --regid="${CLOUDRON_GID}" \
-  --groups="${APP_GID}" \
+  --groups="${APP_GID},${AGENT_GID},2002" \
   --no-new-privs \
   -- node --no-warnings=ExperimentalWarning /app/code/dist/server/index.js &
 STUDIO_PID=$!

@@ -100,6 +100,8 @@ jobs:
               exit 1
             fi
             cd /app/data/app/repo
-            setpriv --reuid=2001 --regid=2001 --groups=2000 --no-new-privs env HOME=/app/data/agent-home aloha-ui
+            setpriv --reuid=2001 --regid=2001 --clear-groups test ! -r /app/data/app/data/app.db
+            setpriv --reuid=2002 --regid=2002 --clear-groups test ! -r /app/data/app/data/app.db
+            setpriv --reuid=2001 --regid=2001 --clear-groups --no-new-privs env HOME=/app/data/agent-home aloha-ui
             echo "Verified OpenResty UID 2000 isolation!"
           '

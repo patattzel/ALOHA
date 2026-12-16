@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { cpSync, rmSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
+import { chmodSync, cpSync, rmSync, existsSync, mkdirSync, readFileSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import http from "node:http";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,7 @@ import { DataInspector } from "./data-inspector.js";
 import { EventsDb } from "./db/events-db.js";
 import { SelfHealService } from "./loops/self-heal.js";
 import { LocalDirectRuntimeBackend, SocketLauncherBackend, type RuntimeBackend } from "./runtime/launcher.js";
+import { CheckFailure, Kernbox } from "./runtime/kernbox.js";
 import { OpenRestyManager, type OpenRestyInstanceConfig } from "./runtime/openresty-manager.js";
 import { LlmProxyServer, type LlmProxyUpstreamUrls } from "./security/llm-proxy.js";
 import { StudioAuth } from "./security/studio-auth.js";
@@ -239,7 +240,12 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
 
   const bridgeSocketPath = join(runDir, "bridge", "bridge.sock");
   const previewSocketPath = join(runDir, "sockets", "preview.sock");
-  const liveSocketPath = join(runDir, "sockets", "live.sock");
+  const previewData = join(appBaseDir, "preview");
+  const checksDir = join(appBaseDir, "checks");
+  for (const dir of [previewData, checksDir, join(runDir, "live-sockets"), join(runDir, "checks")]) {
+    mkdirSync(dir, { recursive: true, mode: 0o770 });
+  }
+  const liveSocketPath = join(runDir, "live-sockets", "live.sock");
   const launcherSocketPath = env.ALOHA_LAUNCHER_SOCKET || join(runDir, "launcher.sock");
 
   const mailService = new MailService({
@@ -261,12 +267,30 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     }
   });
 
+  const sandbox = (dir: string, sockets: string) => {
+    const token = crypto.randomBytes(32).toString("hex");
+    const socket = join(runDir, sockets, "offline.sock");
+    const mail = new MailService({ env: {}, webhookSecret: token });
+    return {
+      mail,
+      bridge: new BridgeServer({ socketPath: socket, bridgeToken: token, mailService: mail, offline: true }),
+      config: {
+        dbPath: join(dir, "test.db"), uploadsDir: join(dir, "uploads"),
+        bridgeToken: token, bridgeSocketPath: socket, cronToken: crypto.randomBytes(32).toString("hex"),
+        sessionSecret: crypto.randomBytes(32).toString("hex"), postgresUrl: "", liveOriginUrl: "https://preview.invalid"
+      }
+    };
+  };
+  const preview = sandbox(previewData, "sockets");
+  const kernbox = new Kernbox(env, join(REPO_ROOT, "vendor/kernbox-runtime.tar.gz"), explicitDevAuth, studioDir);
   const slots = [
     { id: "openresty-live", socketPath: liveSocketPath, runtimeDir: join(runDir, "nginx-live"), appRoot: join(publishedDir, "blue") },
-    { id: "openresty-next", socketPath: join(runDir, "sockets", "next.sock"), runtimeDir: join(runDir, "nginx-next"), appRoot: join(publishedDir, "green") }
+    { id: "openresty-next", socketPath: join(runDir, "live-sockets", "next.sock"), runtimeDir: join(runDir, "nginx-next"), appRoot: join(publishedDir, "green") }
   ] as const;
   let active: typeof slots[number] | undefined;
   const timeMachine = new TimeMachine({
+    // Boot restores a previously accepted version even during a test infrastructure outage.
+    checkRelease: async tree => { if (active) await checkRelease(tree); },
     activateRelease: async (tree, sha) => {
       const candidate = active === slots[0] ? slots[1] : slots[0];
       await appRouter?.waitUntilIdle(candidate.socketPath);
@@ -277,13 +301,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       timeMachine.setReadOnlyGroupAccess(candidate.appRoot);
       try {
         await startInstance(candidate);
-        if (active && !(await probeUnixHealth(candidate.socketPath, "/"))) {
-          throw new Error("Candidate homepage failed. The live version was not replaced.");
-        }
-        // An already published SHA must also come back up if Firefox is unavailable.
-        if (active && existsSync(join(candidate.appRoot, "ui-checks.json"))) {
-          await checkUi(candidate.appRoot, candidate.socketPath);
-        }
+        if (!(await probeUnixHealth(candidate.socketPath))) throw Error("Live worker failed readiness check");
         const cfg = getSiteConfig();
         if (cfg.publishedCommitSha !== sha) {
           cfg.lastGoodCommitSha = cfg.publishedCommitSha || sha;
@@ -320,8 +338,53 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       timeoutMs: 60_000
     });
     if (result.timedOut || result.exitCode !== 0) {
-      throw new Error("UI checks failed. Live version unchanged. " + result.stderr.slice(0, 500));
+      if (/browserType.launch:|Executable doesn.t exist/.test(result.stderr)) throw Error("Firefox failed to start. Check the browser installation and test directory permissions.");
+      throw new CheckFailure("UI checks failed. Live version unchanged. " + result.stderr.slice(0, 1200));
     }
+    return result.stdout.trim();
+  };
+
+  const checkRelease = async (tree: string) => {
+    const root = join(checksDir, "source");
+    const data = join(checksDir, "scratch");
+    const socketPath = join(runDir, "checks", "test.sock");
+    const test = sandbox(data, "checks");
+    const report = (title: string, detail: string, kind: "gate" | "error" = "gate") => {
+      const card = eventsDb.addActivityCard({ runId: "preflight", kind, title, detail });
+      studioServerRef?.broadcast({ type: "card", card });
+    };
+    const clear = () => {
+      rmSync(socketPath, { force: true });
+      for (const dir of [root, data]) rmSync(dir, { recursive: true, force: true });
+    };
+    const results = ["OpenResty · fresh SQLite"];
+    clear();
+    try {
+      if (!kernbox.enabled && ["kernbox.sql", "kernbox.lua"].some(name => existsSync(join(tree, "tests", name)))) {
+        throw Error("This draft requires Kernbox. Configure the server URL and token before release.");
+      }
+      cpSync(tree, root, { recursive: true });
+      timeMachine.setReadOnlyGroupAccess(root);
+      mkdirSync(data);
+      chmodSync(data, 0o2770);
+      writeFileSync(test.config.dbPath, "", { mode: 0o660 });
+      await test.bridge.start();
+      try {
+        await startInstance({ id: "openresty-test", socketPath, runtimeDir: join(runDir, "nginx-test"), appRoot: root }, test);
+        if (!await probeUnixHealth(socketPath, "/")) throw new CheckFailure("Candidate homepage failed. Live version unchanged.");
+        if (kernbox.enabled || existsSync(join(root, "ui-checks.json"))) results.push(await checkUi(root, socketPath));
+      } finally {
+        await runtimeBackend.stopService("openresty-test");
+        await test.bridge.stop();
+      }
+      if (kernbox.enabled) results.push(await kernbox.run(tree, test.config.dbPath));
+    } catch (err) {
+      report("Release checks failed", err instanceof Error ? err.message : "Test failed", "error");
+      throw err;
+    } finally {
+      clear();
+    }
+    report("Release checks passed", results.join("\n"));
   };
 
   const syncOpenResty = async () => {
@@ -330,11 +393,11 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       socketPath: previewSocketPath,
       runtimeDir: join(runDir, "nginx-preview"),
       appRoot: appRepoDir
-    });
+    }, preview);
     if (active) await startInstance(active);
   };
 
-  const startInstance = async (slot: Pick<OpenRestyInstanceConfig, "id" | "socketPath" | "runtimeDir" | "appRoot">) => {
+  const startInstance = async (slot: Pick<OpenRestyInstanceConfig, "id" | "socketPath" | "runtimeDir" | "appRoot">, isolated?: typeof preview) => {
     const cfg = getSiteConfig();
     await openresty.startOrReload({
       ...slot,
@@ -349,7 +412,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       safeMode: cfg.safeMode,
       codeCache: "off",
       postgresUrl: env.CLOUDRON_POSTGRESQL_URL,
-      liveOriginUrl: liveOriginResolved
+      liveOriginUrl: liveOriginResolved,
+      ...isolated?.config
     });
   };
 
@@ -363,6 +427,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     if (studioServer) await studioServer.stop().catch(() => undefined);
     if (appRouter) await appRouter.stop().catch(() => undefined);
     await openresty.stopAll().catch(() => undefined);
+    await preview.bridge.stop().catch(() => undefined);
     await bridgeServer.stop().catch(() => undefined);
     await llmProxy.stop().catch(() => undefined);
     eventsDb.close();
@@ -371,6 +436,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   try {
     await llmProxy.start();
     await bridgeServer.start();
+    await preview.bridge.start();
 
     if (!timeMachine.isInitialized()) {
       const initialCp = await timeMachine.initializeFromStarter({
@@ -396,18 +462,12 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       vault,
       llmProxy,
       timeMachine,
-      dataInspector,
+      dataInspector: new DataInspector(preview.config.dbPath, true),
+      kernboxEnabled: kernbox.enabled,
       runtimeBackend,
       toolsDir,
       getSiteConfig,
       saveSiteConfig,
-      checkPreview: async () => {
-        if (!(await probeUnixHealth(previewSocketPath, "/"))) return false;
-        if (getSiteConfig().publishMode === "safe" && existsSync(join(appRepoDir, "ui-checks.json"))) {
-          await checkUi(appRepoDir, previewSocketPath);
-        }
-        return true;
-      },
       onReloadPreview: async () => {
         await openresty.reloadCodeOrConfig("openresty-preview");
       },
@@ -443,7 +503,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         statusCode: number;
         errorClass: string;
         message: string;
-        instanceId?: "openresty-preview" | "openresty-live" | "openresty-next";
+        instanceId?: "openresty-test" | "openresty-preview" | "openresty-live" | "openresty-next";
       }) => {
         void selfHeal.reportError({
           source: err.source,
@@ -487,6 +547,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     studioServer = new StudioServer({
       host,
       port: requestedStudioPort,
+      previewMail: preview.mail,
+      kernboxEnabled: kernbox.enabled,
       webDistDir: join(REPO_ROOT, "dist", "web"),
       toolsDir,
       previewSocketPath,
@@ -528,7 +590,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     latestCfg.liveOriginUrl = liveOriginResolved;
     saveSiteConfig(latestCfg);
 
-    mailService.startImapPolling(previewSocketPath, 30_000);
+    mailService.startImapPolling(() => active!.socketPath, 30_000);
     startedMailPolling = true;
 
     let repoWatcher: FSWatcher | null = null;
@@ -557,7 +619,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
             if (!(await probeUnixHealth(previewSocketPath, "/")) || revision !== editRevision) return;
             studioServerRef?.broadcast({ type: "preview_reload" });
             // Terminal agents write directly to the repo, outside the normal agent queue.
-            if (!external || !/\.(?:lua|etlua|css|js|html|svg|json)$/i.test(name)) return;
+            if (timeMachine.isChecking || !external || !/\.(?:lua|etlua|css|js|html|svg|sql|json)$/i.test(name)) return;
             const cp = await orchestrator.withWorkspaceLock(async () => {
               if (revision !== editRevision || !(await timeMachine.hasWorkspaceChanges())) return;
               const cfg = getSiteConfig();

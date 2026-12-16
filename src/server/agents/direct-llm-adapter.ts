@@ -29,7 +29,7 @@ function listContextFiles(appRepoDir: string): Array<{ path: string; content: st
       } else if (
         st.isFile() &&
         st.size < 40_000 &&
-        (entry === "ui-checks.json" || /\.(lua|etlua|css|md)$/i.test(entry))
+        (entry === "ui-checks.json" || entry === "kernbox.sql" || /\.(lua|etlua|css|md)$/i.test(entry))
       ) {
         const rel = relative(appRepoDir, full).replace(/\\/g, "/");
         out.push({ path: rel, content: readFileSync(full, "utf8") });
@@ -41,7 +41,7 @@ function listContextFiles(appRepoDir: string): Array<{ path: string; content: st
   const optional = ["static/css/base.css", "static/css/components.css"];
   return out
     .filter(f => !layout || !optional.includes(f.path) || layout.includes(f.path))
-    .sort((a, b) => Number(b.path === "ui-checks.json") - Number(a.path === "ui-checks.json"))
+    .sort((a, b) => Number(b.path.startsWith("tests/") || b.path === "ui-checks.json") - Number(a.path.startsWith("tests/") || a.path === "ui-checks.json"))
     .slice(0, 14);
 }
 

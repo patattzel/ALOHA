@@ -29,6 +29,10 @@ import { validateAppDirectory } from "../security/lua-gate.js";
 const execFileAsync = promisify(execFile);
 const VALID_SNAPSHOT_NAME = /^snap_[0-9]+_[a-f0-9]+\.sqlite\.zst$/;
 
+export class WorkspaceChanged extends Error {
+  constructor() { super("Workspace changed during testing. Run checks again."); }
+}
+
 export class LuaGateBlockedError extends Error {
   constructor(
     message: string,
@@ -49,10 +53,13 @@ export interface TimeMachineOptions {
   vendorDir: string;
   luaSdkDir: string;
   maxSnapshots?: number;
+  checkRelease?: (tree: string) => Promise<void>;
   activateRelease?: (tree: string, sha: string) => Promise<void>;
 }
 
 export class TimeMachine {
+  private checking = false;
+  get isChecking() { return this.checking; }
   private readonly maxSnapshots: number;
   private readonly gitDir: string;
 
@@ -269,6 +276,7 @@ export class TimeMachine {
     safeMode: boolean;
     publishMode: PublishMode;
     forcePublish?: boolean;
+    afterChecks?: () => Promise<void>;
   }): Promise<CheckpointSummary> {
     this.ensureRepoGitConfig();
     const gate = await validateAppDirectory(this.options.appRepoDir, { safeMode: opts.safeMode });
@@ -280,41 +288,70 @@ export class TimeMachine {
       );
     }
 
-    const snap = await this.takeDbSnapshot();
+    const tree = await this.stageTree();
+    return this.withTree(tree, opts.safeMode, async (dir) => {
+      await this.checkDraft(tree, dir);
+      await opts.afterChecks?.();
+      const snap = await this.takeDbSnapshot();
+      const message = [
+        opts.subject.replace(/\r?\n/g, " ").slice(0, 120),
+        "",
+        `Agent: ${opts.agent}`,
+        `Model: ${opts.model}`,
+        `Trigger: ${opts.trigger}`,
+        ...(snap ? [`Snapshot-DB: ${snap.filename}`] : []),
+        `Cost-USD: ${opts.costUsd.toFixed(4)}`
+      ].join("\n");
+
+      await this.git(["commit", "--allow-empty", "-m", message]);
+      const sha = await this.git(["rev-parse", "HEAD"]);
+
+      if (opts.publishMode === "turbo" || opts.forcePublish) {
+        if (tree !== await this.git(["rev-parse", sha + "^{tree}"])) throw Error("Untested commit");
+        await this.activate(dir, sha);
+      }
+
+      const createdAt = new Date().toISOString();
+      return {
+        sha,
+        shortSha: sha.slice(0, 7),
+        subject: opts.subject,
+        trigger: opts.trigger,
+        agent: opts.agent,
+        model: opts.model,
+        snapshotDb: snap?.filename ?? null,
+        snapshotBytes: snap?.bytes ?? null,
+        costUsd: opts.costUsd,
+        createdAt,
+        isPublished: opts.publishMode === "turbo" || Boolean(opts.forcePublish),
+        isLastGood: false
+      };
+    });
+  }
+
+  private async stageTree() {
     await this.git(["add", "-A"]);
+    return this.git(["write-tree"]);
+  }
 
-    const message = [
-      opts.subject.replace(/\r?\n/g, " ").slice(0, 120),
-      "",
-      `Agent: ${opts.agent}`,
-      `Model: ${opts.model}`,
-      `Trigger: ${opts.trigger}`,
-      ...(snap ? [`Snapshot-DB: ${snap.filename}`] : []),
-      `Cost-USD: ${opts.costUsd.toFixed(4)}`
-    ].join("\n");
+  async testDefinitions() {
+    const tree = await this.stageTree();
+    return this.git(["ls-tree", "-r", tree, "--", "ui-checks.json", "tests"]);
+  }
 
-    await this.git(["commit", "--allow-empty", "-m", message]);
-    const sha = await this.git(["rev-parse", "HEAD"]);
-
-    if (opts.publishMode === "turbo" || opts.forcePublish) {
-      await this.publishCommit(sha, opts.safeMode);
+  private async checkDraft(tree: string, dir: string) {
+    try {
+      await this.options.checkRelease?.(dir);
+    } finally {
+      // A terminal may write while a VM is running. Never repair or roll back a different draft.
+      if (tree !== await this.stageTree()) throw new WorkspaceChanged();
     }
+  }
 
-    const createdAt = new Date().toISOString();
-    return {
-      sha,
-      shortSha: sha.slice(0, 7),
-      subject: opts.subject,
-      trigger: opts.trigger,
-      agent: opts.agent,
-      model: opts.model,
-      snapshotDb: snap?.filename ?? null,
-      snapshotBytes: snap?.bytes ?? null,
-      costUsd: opts.costUsd,
-      createdAt,
-      isPublished: opts.publishMode === "turbo" || Boolean(opts.forcePublish),
-      isLastGood: false
-    };
+  async testWorkspace(safeMode: boolean) {
+    const tree = await this.stageTree();
+    await this.withTree(tree, safeMode, dir => this.checkDraft(tree, dir));
+    return tree;
   }
 
   async publishCommit(sha: string | undefined, safeMode: boolean): Promise<string> {
@@ -323,9 +360,26 @@ export class TimeMachine {
       ? await this.git(["rev-parse", sha])
       : await this.git(["rev-parse", "HEAD"]);
 
-    // Validate the target commit tree in a clean temporary worktree before publishing
+    const tree = await this.git(["rev-parse", targetSha + "^{tree}"]);
+    await this.withTree(tree, safeMode, async (dir) => {
+      await this.options.checkRelease?.(dir);
+      await this.activate(dir, targetSha);
+    });
+    return targetSha;
+  }
+
+  private async activate(dir: string, sha: string) {
+    if (this.options.activateRelease) return this.options.activateRelease(dir, sha);
+    rmSync(this.options.publishedDir, { recursive: true, force: true });
+    cpSync(dir, this.options.publishedDir, { recursive: true });
+    this.setReadOnlyGroupAccess(this.options.publishedDir);
+  }
+
+  private async withTree<T>(targetSha: string, safeMode: boolean, work: (dir: string) => Promise<T>): Promise<T> {
+    if (this.checking) throw Error("Another release check is running");
     const tmpDir = join(this.options.snapshotsDir, `.publish-check-${crypto.randomUUID()}`);
     mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
+    this.checking = true;
     try {
       const archive = await execFileAsync(
         "git",
@@ -354,16 +408,9 @@ export class TimeMachine {
         );
       }
 
-      if (this.options.activateRelease) {
-        await this.options.activateRelease(tmpDir, targetSha);
-      } else {
-        // Offline TimeMachine users have no running HTTP service.
-        rmSync(this.options.publishedDir, { recursive: true, force: true });
-        cpSync(tmpDir, this.options.publishedDir, { recursive: true });
-        this.setReadOnlyGroupAccess(this.options.publishedDir);
-      }
-      return targetSha;
+      return await work(tmpDir);
     } finally {
+      this.checking = false;
       rmSync(tmpDir, { recursive: true, force: true });
     }
   }
@@ -469,7 +516,7 @@ export class TimeMachine {
       throw new Error(`Checkpoint ${opts.sha} not found`);
     }
 
-    if (opts.mode === "code_and_data") {
+    const restoreData = async () => {
       if (!target.snapshotDb || !VALID_SNAPSHOT_NAME.test(target.snapshotDb)) {
         throw new Error(`Checkpoint ${target.shortSha} does not have a valid database snapshot`);
       }
@@ -497,7 +544,7 @@ export class TimeMachine {
       } finally {
         rmSync(tmpRestoreDb, { force: true });
       }
-    }
+    };
 
     // Remove untracked app code files so restored tree matches target commit cleanly (preserving .gitignore, data/, uploads/)
     await this.git(["clean", "-fd", "-e", "data/", "-e", "uploads/", "-e", ".aloha-agents.log"]);
@@ -513,7 +560,8 @@ export class TimeMachine {
       costUsd: 0,
       safeMode: opts.safeMode,
       publishMode: opts.publishMode,
-      forcePublish: opts.forcePublish
+      forcePublish: opts.forcePublish,
+      afterChecks: opts.mode === "code_and_data" ? restoreData : undefined
     });
   }
 
@@ -617,6 +665,7 @@ export class TimeMachine {
         publishMode: opts.publishMode
       });
     } catch (err) {
+      if (err instanceof WorkspaceChanged) throw err;
       // Revert invalid edit so workspace never remains broken
       if (hadFile && prevContent !== null) {
         writeFileSync(abs, prevContent, { encoding: "utf8", mode: 0o660 });

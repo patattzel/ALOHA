@@ -407,6 +407,10 @@ export const studioApi = {
     });
   },
 
+  async testDraft(repair: boolean): Promise<{ summary: string }> {
+    return requestJson("/api/tests/run", { method: "POST", body: JSON.stringify({ repair }) });
+  },
+
   async publish(sha?: string): Promise<PublishResponse> {
     return requestJson<PublishResponse>("/api/publish", {
       method: "POST",

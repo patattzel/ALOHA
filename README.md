@@ -1,6 +1,6 @@
 # ALOHA Studio for Cloudron
 
-> **Experimental.** [Design review, release behavior, UI tests and Kernbox](docs/aloha-review.md). New sites start with a minimal page. Existing sites keep their templates. Visitors stay on the published version during edits, even in Turbo.
+> **Experimental.** [Set up isolated Kernbox tests and AI repairs](docs/aloha-review.md#automated-kernbox-release-checks). [Design review, release behavior, UI tests and Kernbox](docs/aloha-review.md). New sites start with a minimal page. Existing sites keep their templates. Visitors stay on the published version during edits, even in Turbo.
 
 **ALOHA Studio** brings **André Staltz’s ALOHA Stack** (**A**gents, **L**apis/Lua, **O**penResty, **H**TMX, **A**lpine.js) to **Cloudron 10+** as a **Community App** designed for **non-programmers** — while giving developers full **Expert Mode**, **bring-your-own LLM CLI**, **defense-in-depth security**, **Code + Database Time Machine versioning**, and **100% native Cloudron backups, mail, databases, and SSO**.
 
@@ -10,7 +10,7 @@
 
 - **100% Granular Cloudron Backup, Restore & Cloning:** Restoring or cloning a site to staging affects *only* that single site (code, Git history, SQLite/PostgreSQL database, uploads, and mail config).
 - **Full Native Cloudron Addons per Site:** Dedicated `sendmail` & `recvmail` email (`POST /_hooks/mail`), zero-config **SQLite WAL** or optional **PostgreSQL 18**, **Cloudron OIDC SSO**, and scheduled cron jobs.
-- **2-User `--read-only` Container Isolation:** `cloudron` (UID 1000) operates the Studio Control Plane, AES-256-GCM Secret Vault, Credential-Injecting LLM Proxy, and SSRF Proxy under `/app/data/studio/` (`0700`); `aloha-app` (UID 2000, `setpriv --no-new-privs`) runs OpenResty + Lapis 1.20 (`lua_code_cache off`) and short-lived agent CLIs with zero access to Studio secrets.
+- **Cloudron isolation.** Studio controls credentials and releases. Separate Linux accounts run the live app, CLI agents and isolated OpenResty checks. Each release check starts with fresh SQLite and uploads.
 - **Dual-Origin `httpPorts` Isolation:** Studio runs on the primary domain (`httpPort: 3000` with Cloudron OIDC); the live app & preview run on an isolated `LIVE_DOMAIN` (`httpPorts`, port `3001`), preventing untrusted app scripts from ever reaching Studio cookies or APIs.
 - **Turnkey Complex Multi-Page Sites & Auth (`lua/aloha/*`):** Built-in `aloha.auth` (registration, `scrypt` password hashing via bridge, HTTP-only revocable sessions, CSRF protection, password resets, magic links, `admin`/`member` RBAC), `aloha.mail`, `aloha.http`, `aloha.cron`, `aloha.storage`, and `aloha.db`.
 - **Zero-Build ALOHA UI Kit & €0 Appearance Studio:** Vendored HTMX 2 + Alpine.js 3 + token-driven `theme.css` / `base.css` / `components.css` with 5 built-in presets (*Clean*, *Warm Paper*, *Verein*, *Dark Studio*, *Compact*), live Click-to-Edit picker, and zero LLM cost for visual tweaks.
@@ -21,7 +21,7 @@
 
 ## Documentation
 
-- **[Architecture & Security Specification](docs/architecture.md)** — Dual-origin `httpPorts` isolation, 2-user privilege separation, proxies, `aloha.*` bridges, and Cloudron 10+ packaging.
+- **[Architecture & Security Specification](docs/architecture.md)** — Dual-origin `httpPorts` isolation, runtime privilege separation, proxies, `aloha.*` bridges, and Cloudron 10+ packaging.
 - **[Design System & UI Kit](docs/design-system.md)** — Zero-build CSS token contract (`theme.css`), component catalog with `data-aloha` picker labels, 5 presets, and WCAG/CDN lints.
 - **[UX Study](docs/ux-study.md)** — Personas, jargon-free vocabulary mapping, 4-tab IA, user journeys, and self-healing trust patterns.
 - **[Interactive UX Prototype](docs/ux-prototype.html)** — Static interactive UI walkthrough.

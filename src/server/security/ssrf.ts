@@ -29,6 +29,7 @@ export interface SsrfFetchOptions {
   headers?: Record<string, string>;
   body?: string;
   timeoutMs?: number;
+  redirect?: "error";
   maxBytes?: number;
 }
 
@@ -535,6 +536,7 @@ export async function ssrfSafeFetch(
       });
 
       if (REDIRECT_STATUS_CODES.has(response.status)) {
+        if (options.redirect === "error") throw new SsrfBlockedError("Redirect refused", "INVALID_REDIRECT");
         const location = response.location;
         if (!location) {
           throw new SsrfBlockedError(

@@ -6,3 +6,4 @@ dist/
 .env.*
 data/
 /app/data/
+/vendor/kernbox-runtime.tar.gz

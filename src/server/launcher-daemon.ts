@@ -135,19 +135,19 @@ export class LauncherDaemon {
   private buildSpawnCommand(
     command: string,
     args: string[],
-    role: "app" | "agent" = "app"
+    role: "app" | "agent" | "test" | "preview" = "app"
   ): { bin: string; fullArgs: string[] } {
     this.assertValidSandboxIds();
     if (!this.options.useSetpriv) {
       return { bin: command, fullArgs: args };
     }
-    if (role === "agent") {
+    if (role !== "app") {
       return {
         bin: "setpriv",
         fullArgs: [
-          `--reuid=${this.options.agentUid}`,
-          `--regid=${this.options.agentGid}`,
-          `--groups=${this.options.appGid}`,
+          `--reuid=${role === "agent" ? this.options.agentUid : 2002}`,
+          `--regid=${role === "test" ? 2002 : this.options.agentGid}`,
+          "--clear-groups",
           "--no-new-privs",
           "--",
           command,
@@ -208,7 +208,6 @@ export class LauncherDaemon {
         // best-effort pre-seed; never block agent spawn
       }
       allowed.HOME = home;
-      allowed.PLAYWRIGHT_BROWSERS_PATH = "/opt/aloha-browsers";
       allowed.XDG_CONFIG_HOME = `${home}/.config`;
       allowed.XDG_DATA_HOME = `${home}/.local/share`;
       allowed.XDG_CACHE_HOME = "/tmp/aloha-agent-cache";
@@ -220,6 +219,7 @@ export class LauncherDaemon {
       allowed.HOME = this.options.allowedAppRoot;
       allowed.PATH = `${resolve(this.options.toolsRoot)}/bin:/usr/local/node-24/bin:/usr/local/openresty/bin:/usr/local/bin:/usr/bin:/bin`;
     }
+    allowed.PLAYWRIGHT_BROWSERS_PATH = "/opt/aloha-browsers";
     allowed.TMPDIR = "/tmp";
     return allowed;
   }
@@ -258,7 +258,8 @@ export class LauncherDaemon {
       throw new Error("Invalid OpenResty service args");
     }
     await this.stopService(spec.id);
-    const { bin, fullArgs } = this.buildSpawnCommand(spec.command, spec.args);
+    const { bin, fullArgs } = this.buildSpawnCommand(spec.command, spec.args,
+      spec.id === "openresty-test" ? "test" : spec.id === "openresty-preview" ? "preview" : "app");
     const child = spawn(bin, fullArgs, {
       cwd: spec.cwd,
       env: this.sanitizeAppEnv(spec.env),
@@ -311,12 +312,13 @@ export class LauncherDaemon {
     if (!isAllowedCwd(spec.cwd, this.options.allowedAppRoot)) {
       throw new Error(`Task cwd outside allowedAppRoot: ${spec.cwd}`);
     }
-    const { bin, fullArgs } = this.buildSpawnCommand(spec.command, spec.args, "agent");
+    const test = spec.command === "/app/code/scripts/aloha-ui.mjs";
+    const { bin, fullArgs } = this.buildSpawnCommand(spec.command, spec.args, test ? "test" : "agent");
     return new Promise((resolvePromise) => {
       const timeoutMs = Math.min(300_000, Math.max(1000, spec.timeoutMs ?? 120_000));
       const child = spawn(bin, fullArgs, {
         cwd: spec.cwd,
-        env: this.sanitizeAppEnv(spec.env, "agent"),
+        env: test ? { ...this.sanitizeAppEnv(spec.env), HOME: "/tmp/aloha-test" } : this.sanitizeAppEnv(spec.env, "agent"),
         stdio: ["pipe", "pipe", "pipe"]
       });
       let stdout = "";

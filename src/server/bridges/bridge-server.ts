@@ -37,6 +37,7 @@ export interface BridgeServerOptions {
   socketPath?: string;
   bridgeToken?: string;
   socketMode?: number;
+  offline?: boolean;
   mailService?: MailService;
   allowedInternalHosts?: string[];
   getAllowedInternalHosts?: () => string[] | Promise<string[]>;
@@ -109,6 +110,7 @@ export class BridgeServer {
   private readonly socketPath: string;
   private readonly bridgeToken: string;
   private readonly socketMode: number;
+  private readonly offline: boolean;
   private readonly mailService: MailService;
   private readonly staticAllowedInternalHosts?: string[];
   private readonly getAllowedInternalHosts?: () => string[] | Promise<string[]>;
@@ -126,6 +128,7 @@ export class BridgeServer {
       process.env.ALOHA_BRIDGE_TOKEN ??
       crypto.randomBytes(32).toString("hex");
     this.socketMode = options.socketMode ?? 0o660;
+    this.offline = Boolean(options.offline);
     this.mailService = options.mailService ?? new MailService();
     this.staticAllowedInternalHosts = options.allowedInternalHosts;
     this.getAllowedInternalHosts = options.getAllowedInternalHosts;
@@ -261,6 +264,7 @@ export class BridgeServer {
         return;
       case "/internal/http/fetch":
       case "/internal/http/request":
+        if (this.offline) return writeJson(res, 403, { ok: false, error: "External HTTP disabled in tests" });
         await this.handleHttpFetch(body, res);
         return;
       case "/internal/cron/register":

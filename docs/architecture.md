@@ -15,7 +15,7 @@ Cloudron itself is already a rock-solid multi-app orchestrator. Following the pr
 | **Backup, Restore & Staging Clone** | **Granular & native:** 1-click Cloudron Restore or Clone affects *only* this site (code, Git, DB, uploads, mail config). | Restoring a Cloudron backup rolls back *all* sites at once, causing data loss on unrelated sites. |
 | **Email (`sendmail` & `recvmail`)** | **1:1 native:** Every site gets its own configurable sender & inbox address in Cloudron (e.g. `club@example.com`, `tickets@example.com`). | All sites share a single mailbox; routing incoming `recvmail` across sites is brittle. |
 | **Database (`SQLite` + `PostgreSQL 18`)** | Dedicated SQLite WAL file *or* dedicated Cloudron PostgreSQL 18 database (`pgvector`, `postgis`) automatically backed up per site. | Complex manual schema/tenant separation; hard to restore one site cleanly. |
-| **Isolation & Complexity** | **Docker container boundary per site** provided by Cloudron. Inside the container, only **2 fixed Linux users** are needed (no 256-UID multi-tenant pool). | Requires a custom multi-tenant UID pool, root spawner daemon, per-tenant quotas, and larger blast radius. |
+| **Isolation & Complexity** | **Docker container boundary per site** provided by Cloudron. Inside the container, four fixed Linux accounts separate Studio, live, CLI and testing. | Requires a custom multi-tenant UID pool, root spawner daemon, per-tenant quotas, and larger blast radius. |
 | **Disk & RAM Footprint** | **0 extra disk** for base OS/OpenResty/CLIs (Docker layers are shared across installs). Idle RAM is **~50–90 MiB** per site (CLI agents only run during active prompts). | Lower base RAM only at 20+ tiny throwaway sites. |
 | **Cloudron Dashboard & Access** | Each site appears as its own dashboard tile with native Cloudron domain, Let’s Encrypt TLS, memory cap, and user/group access rules. | Requires custom multi-domain routing and custom multi-tenant RBAC. |
 
@@ -55,7 +55,7 @@ flowchart TB
 
         Launcher["Minimal Privilege Launcher (/run/aloha/launcher.sock, no network sockets)"]
 
-        subgraph AppSandbox["User: aloha-app (UID 2000, --no-new-privs, RLIMITs, /app/data/app 0700)"]
+        subgraph AppSandbox["Launcher-managed processes (separate Linux accounts)"]
             OpenRestyLive["OpenResty + Lapis 1.20 (Published Live, Unix Socket)"]
             OpenRestyPreview["OpenResty + Lapis 1.20 (Preview, lua_code_cache off, Unix Socket)"]
             AgentCLI["Short-Lived Agent CLI Process (claude / codex / gemini / opencode / ACP)"]
@@ -68,7 +68,7 @@ flowchart TB
     AppRouter -->|"Unix Socket (0660 aloha-app:cloudron)"| OpenRestyLive
     AppRouter -->|"Preview Socket"| OpenRestyPreview
     AgentOrch --> Launcher
-    Launcher -->|"setpriv --reuid=2000 --no-new-privs"| AgentCLI
+    Launcher -->|"setpriv --reuid=2001 --no-new-privs"| AgentCLI
     AgentCLI -->|"Ephemeral Run Token ONLY (Never real API keys!)"| LLMProxy
     OpenRestyLive -->|"aloha.mail / aloha.http"| MailBridge
     OpenRestyLive -->|"SSRF-filtered"| SSRFProxy
@@ -88,9 +88,9 @@ flowchart TB
 
 Running AI-generated web code for non-programmers requires strict, automatic guardrails:
 
-1. **2-User Container Privilege Separation (`cloudron` vs. `aloha-app`):**
+1. **Container privilege separation:**
    - `cloudron` (UID 1000) owns `/app/data/studio/` (`0700`): the AES-256-GCM Secret Vault, OAuth tokens, Cloudron SMTP/IMAP credentials, LLM proxy, and Studio server.
-   - `aloha-app` (UID 2000, pre-created at `docker build` time for `--read-only` rootfs compatibility) owns `/app/data/app/` (`0700`) and runs OpenResty + temporary agent CLIs with `setpriv --reuid=2000 --regid=2000 --clear-groups --no-new-privs` plus `RLIMIT_AS`, `RLIMIT_CPU`, and `RLIMIT_NPROC`.
+   - Live OpenResty runs as `aloha-app` (UID 2000). CLI agents run as `aloha-agent` (2001). Preview uses UID 2002 with group 2001. Disposable OpenResty and Firefox run as `aloha-test` (2002). The launcher clears supplementary groups.
    - Neither AI-generated Lua code nor an agent CLI shell command can read `/app/data/studio/` or any raw secret file.
 2. **Zero-Secret-Exposure Credential-Injecting LLM Proxy:**
    - Agent CLI subprocesses **never** receive real `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` values in their environment.
@@ -169,6 +169,7 @@ Pure Git rollbacks break web apps whenever database schemas or rows diverge. ALO
 See [ALOHA design review and operations](aloha-review.md) for the runtime contract, test commands and limitations.
 
 - A preview token selects the editable repository. Visitor requests always use the active live socket. Safe requires Publish. Turbo starts a release automatically after a checkpoint.
+- [Release checks](aloha-review.md#automated-kernbox-release-checks) run on the exact Git tree with isolated SQLite before publication. With Kernbox configured, Firefox and a disposable VM must pass.
 - Studio stages the selected Git archive in the inactive directory under `published/`. After validation a separate OpenResty process serves the candidate. A successful homepage probe and any declared browser tests precede the switch. The previous socket can finish outstanding requests before its directory is reused.
 - Studio serializes agent runs and checkpoint operations within one process. Terminal clients can still write directly. After a quiet period the watcher checks preview and checkpoints eligible changes. A CLI write sequence has no explicit transaction boundary.
 - Preview errors are diagnostic. Live failures can start a repair on a clean published checkout. Repairs have a cooldown of 30 seconds and a limit of three attempts per fingerprint in 15 minutes. Failed third attempts request a code-only restore. The fallback is the prior publication, which may also contain defects.
@@ -218,6 +219,6 @@ See [ALOHA design review and operations](aloha-review.md) for the runtime contra
 - **Base Image:** `cloudron/base:6.0.1` (Ubuntu 24.04) with official OpenResty APT packages, LuaRocks (`lapis >= 1.20`, `lsqlite3`, `lua-resty-http`), Node.js 24 LTS, Git, `sqlite3`, `zstd`, pre-bundled OpenCode, vendored HTMX 2.x & Alpine.js 3.x starter assets, and pre-created `aloha-app` (UID/GID 2000).
 - **Persistent `/app/data` Layout:**
   - `/app/data/studio/` (`0700 cloudron:cloudron`) — `vault.enc`, `config.json`, `agents.json`, `tools/` (installed CLIs), `snapshots/` (zstd DB checkpoints), `events.db` (error queue, budget & audit ledger).
-  - `/app/data/app/` (`0700 aloha-app:aloha-app`) — `repo/` (app workspace and `AGENTS.md`), `published/` (blue and green release directories), `data/app.db` (SQLite WAL), `uploads/`.
+  - `/app/data/app/` (`0751 cloudron:aloha-app`) — `preview/` (isolated preview), `checks/` (disposable release checks), `repo/` (app workspace and `AGENTS.md`), `published/` (blue and green release directories), `data/app.db` (SQLite WAL), `uploads/`.
   - `/app/data/env.sh` — Optional Cloudron admin overrides (daily budget caps, allowed internal hosts such as local Ollama, memory/process limits).
 - **Distribution:** Cloudron 10+ Community App catalog via `CloudronVersions.json` served directly from GitHub (`https://raw.githubusercontent.com/patattzel/ALOHA/main/CloudronVersions.json`) with prebuilt multi-arch GHCR images (`ghcr.io/patattzel/aloha-studio:<version>`).

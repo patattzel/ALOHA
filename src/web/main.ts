@@ -2311,7 +2311,7 @@ description: Mandatory post-edit Lua syntax, etlua template compile, and live Op
 
 # Zero-500 Verification Guard (NEVER skip)
 
-Before reporting any task as done, ALWAYS run these 3 checks in the shell and fix any failure:
+Before reporting a task as done, run these checks in the shell and fix any failure.
 
 1. **Lua syntax check** on every edited \`.lua\` file:
    \`\`\`bash
@@ -2329,6 +2329,7 @@ Before reporting any task as done, ALWAYS run these 3 checks in the shell and fi
    \`\`\`
    - If the HTTP status is 500 (or not 200/302), inspect \`tail -n 40 /run/aloha/nginx-preview/logs/error.log\`, fix the root cause, and re-run until it returns 200/302.
    - NEVER remove \`aloha.errors.install(app)\` or overwrite \`config.lua\` unless explicitly asked.
+4. Save a user journey in \`ui-checks.json\` and run \`aloha-ui\` from the app directory. Use synthetic data. Studio runs the plan against fresh SQLite before release. When enabled, Kernbox runs SQL checks from \`tests/kernbox.sql\` and LuaJIT assertions from \`tests/kernbox.lua\`. Keep tests intact during repairs.
 `
   },
   {
@@ -3985,6 +3986,17 @@ function renderShareAiTab(main: HTMLElement): void {
             </div>
           </div>
 
+          <section class="field">
+            <strong>Release checks</strong>
+            <p>${b.kernboxEnabled ? "Kernbox required · Firefox, Lua and SQLite" : "Local checks · OpenResty and SQLite, plus Firefox when ui-checks.json is present. Set the Kernbox URL and token on the server to enable VM tests."}</p>
+            <p>Each run starts with empty test data. AI repairs can incur costs. Turbo publishes successful repairs automatically.</p>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn btn-secondary" data-check="test">Test draft</button>
+              <button type="button" class="btn btn-secondary" data-check="repair">Test and repair with AI</button>
+            </div>
+            <output id="draft-result" aria-live="polite"></output>
+          </section>
+
           <form id="site-meta-form" class="form-grid-2">
             <label class="field">
               <span class="field-label">Site Name</span>
@@ -4154,6 +4166,23 @@ function renderShareAiTab(main: HTMLElement): void {
       }
     });
   });
+
+  const checkButtons = main.querySelectorAll<HTMLButtonElement>("button[data-check]");
+  checkButtons.forEach(button => button.addEventListener("click", async () => {
+    const status = main.querySelector("output#draft-result")!;
+    status.textContent = "Testing draft…";
+    checkButtons.forEach(el => el.disabled = true);
+    try {
+      const { summary } = await studioApi.testDraft(button.dataset.check === "repair");
+      status.textContent = summary;
+      addToast(summary, "success");
+    } catch (err) {
+      status.textContent = err instanceof Error ? err.message : "Tests failed";
+      addToast("Checks failed. See activity for details.", "danger");
+    } finally {
+      checkButtons.forEach(el => el.disabled = false);
+    }
+  }));
 
   document.getElementById("site-meta-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();

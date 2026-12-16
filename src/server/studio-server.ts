@@ -54,6 +54,8 @@ export interface StudioServerOptions {
   webDistDir: string;
   toolsDir: string;
   previewSocketPath: string;
+  previewMail: MailService;
+  kernboxEnabled: boolean;
   eventsDb: EventsDb;
   vault: SecretVault;
   studioAuth: StudioAuth;
@@ -276,6 +278,7 @@ export class StudioServer {
 
     return {
       user,
+      kernboxEnabled: this.options.kernboxEnabled,
       config,
       health,
       budget,
@@ -674,6 +677,15 @@ export class StudioServer {
       }
     });
 
+    this.app.post("/api/tests/run", async (req, res) => {
+      try {
+        const summary = await this.options.orchestrator.testDraft(req.body?.repair === true);
+        res.json({ ok: true, summary });
+      } catch (err) {
+        res.status(422).json({ error: err instanceof Error ? err.message : "Release checks failed" });
+      }
+    });
+
     this.app.post("/api/publish", async (req, res) => {
       try {
         const config = this.options.getSiteConfig();
@@ -715,25 +727,23 @@ export class StudioServer {
           return;
         }
         const config = this.options.getSiteConfig();
-        const cp = await this.options.orchestrator.withWorkspaceLock(() =>
-          this.options.timeMachine.restoreCheckpoint({
-            sha,
-            mode,
-            safeMode: config.safeMode,
-            publishMode: config.publishMode,
-            forcePublish: config.publishMode === "turbo",
-            beforeDatabaseSwap: async () => {
-              await this.options.runtimeBackend.stopService("openresty-preview");
-              await this.options.runtimeBackend.stopService("openresty-live");
-              await this.options.runtimeBackend.stopService("openresty-next");
-            }
-          })
-        );
-
+        const cp = await this.options.orchestrator.withWorkspaceLock(async () => {
+          let stopped = false;
+          try {
+            return await this.options.timeMachine.restoreCheckpoint({
+              sha, mode, safeMode: config.safeMode, publishMode: config.publishMode,
+              forcePublish: config.publishMode === "turbo",
+              beforeDatabaseSwap: async () => {
+                stopped = true;
+                await this.options.runtimeBackend.stopService("openresty-live");
+                await this.options.runtimeBackend.stopService("openresty-next");
+              }
+            });
+          } finally {
+            if (stopped) await this.options.onSyncRuntimeConfig();
+          }
+        });
         Object.assign(config, this.options.getSiteConfig());
-        if (mode === "code_and_data") {
-          await this.options.onSyncRuntimeConfig();
-        }
 
         const theme = this.readCurrentTheme();
         const health = await this.options.selfHeal.getHealthStatus();
@@ -950,7 +960,7 @@ export class StudioServer {
           res.status(400).json({ error: "from and subject are required" });
           return;
         }
-        const dispatch = await this.options.mailService.dispatchInboundWebhook(
+        const dispatch = await this.options.previewMail.dispatchInboundWebhook(
           this.options.previewSocketPath,
           { from, to, subject, text }
         );

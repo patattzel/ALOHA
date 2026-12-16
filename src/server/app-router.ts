@@ -580,6 +580,17 @@ export class AppRouterServer {
       }
       forwardHeaders[k] = v;
     }
+    const prefix = "aloha_draft_";
+    const reserved = /^(?:__Host-aloha_studio|aloha_(?:studio_sid|preview_token|visitor_sid|live_sso))=/;
+    const pairs = (req.headers.cookie || "").split(/;\s*/).filter(Boolean);
+    forwardHeaders.cookie = pairs.flatMap(pair => {
+      if (opts.previewAuthorized) return pair.startsWith(prefix) ? [pair.slice(prefix.length)] : [];
+      return reserved.test(pair) || pair.startsWith(prefix) ? [] : [pair];
+    }).join("; ");
+    if (opts.previewAuthorized) {
+      delete forwardHeaders.authorization;
+      delete forwardHeaders.referer;
+    }
     forwardHeaders["accept-encoding"] = "identity";
     for (const [k, v] of Object.entries(opts.trustedUserHeaders)) {
       forwardHeaders[k] = v;
@@ -616,6 +627,12 @@ export class AppRouterServer {
         },
         (upstreamRes) => {
           const status = upstreamRes.statusCode ?? 502;
+          const cookies = upstreamRes.headers["set-cookie"];
+          if (cookies) {
+            const appCookies = cookies.filter(cookie => !reserved.test(cookie) && !cookie.startsWith(prefix));
+            if (appCookies.length) res.append("Set-Cookie", appCookies.map(cookie => opts.previewAuthorized ? prefix + cookie : cookie));
+            delete upstreamRes.headers["set-cookie"];
+          }
           const ct = String(upstreamRes.headers["content-type"] ?? "").toLowerCase();
           const disp = String(upstreamRes.headers["content-disposition"] ?? "").toLowerCase();
           const isHtml = ct.includes("text/html") && !disp.includes("attachment");

@@ -10,7 +10,7 @@ Use `aloha-ui` in the app directory to test the preview in Firefox at 390 and 13
 [{"path":"/","click":"#menu-toggle","visible":"#menu-panel","text":"Projects"}]
 ```
 
-Use local paths. Only GET and HEAD are supported. Optional click comes before visibility and text checks. Use read-only actions because preview and live share data. Studio saves versions. Do not run Git commands yourself.
+Use local paths and synthetic records. The preview has its own data. Release checks start with empty SQLite and separate uploads. To test a form, use "steps" with {"fill":"#name","value":"sample{{width}}"}, {"click":"#save"} and {"text":"Saved"}. Both widths share test data. With Kernbox enabled, add SQL assertions in tests/kernbox.sql or standalone LuaJIT assertions in tests/kernbox.lua. Keep existing tests intact. Studio saves versions. Do not run Git commands yourself.
 
 You are shaping a live **ALOHA Stack** web application (**A**gents, **L**apis/Lua, **O**penResty, **H**TMX, **A**lpine.js) hosted in **ALOHA Studio** on Cloudron.
 Every edit to `.lua`, `.etlua`, or `static/` takes effect in preview immediately (`code_cache = "off"`).

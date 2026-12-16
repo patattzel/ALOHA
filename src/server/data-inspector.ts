@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { randomBytes, scryptSync } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import type { AppUserSummary, TableSchemaInfo } from "../shared/types.js";
@@ -83,9 +83,13 @@ export function serializeCsv(columns: string[], rows: Array<Record<string, unkno
 }
 
 export class DataInspector {
-  constructor(private readonly appDbPath: string) {}
+  constructor(private readonly appDbPath: string, private readonly readOnly = false) {}
 
   private withDb<T>(fn: (db: DatabaseSync) => T): T {
+    if (this.readOnly) {
+      const db = new DatabaseSync(this.appDbPath, { readOnly: true });
+      try { return fn(db); } finally { db.close(); }
+    }
     if (!existsSync(this.appDbPath)) {
       const db = new DatabaseSync(this.appDbPath);
       db.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
@@ -132,6 +136,10 @@ export class DataInspector {
 
   listTables(): TableSchemaInfo[] {
     if (!existsSync(this.appDbPath)) return [];
+    if (this.readOnly && ["", "-wal", "-shm", "-journal"].some(suffix => {
+      const file = lstatSync(this.appDbPath + suffix, { throwIfNoEntry: false });
+      return file && (!file.isFile() || file.nlink !== 1);
+    })) return [];
     return this.withDb((db) => {
       const tableRows = db
         .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC")

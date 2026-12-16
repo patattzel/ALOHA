@@ -6,6 +6,7 @@ ARG NODE_VERSION=24.24.0
 # Install OpenResty, LuaJIT, LuaRocks 5.1, Lapis, lsqlite3, etlua, pgmoon, sqlite3, zstd, curl, xz-utils, procps
 RUN set -eux; \
     export DEBIAN_FRONTEND=noninteractive; \
+    rm -f /etc/apt/sources.list.d/*redis*; \
     apt-get update; \
     apt-get install -y --no-install-recommends \
       curl xz-utils gnupg ca-certificates lsb-release build-essential git procps python3 \
@@ -68,7 +69,8 @@ RUN set -eux; \
       useradd --uid 2001 --gid 2001 --no-create-home --home-dir /app/data/agent-home --shell /bin/bash aloha-agent; \
     fi; \
     usermod -aG aloha-app cloudron || true; \
-    usermod -aG aloha-app aloha-agent || true
+    groupadd --gid 2002 aloha-test; \
+    useradd --uid 2002 --gid 2002 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin aloha-test
 
 # Pre-install OpenCode CLI for out-of-the-box BYO-CLI usage (optional/graceful)
 RUN npm install -g opencode-ai && npm cache clean --force || true
@@ -91,6 +93,7 @@ COPY CloudronManifest.json DESCRIPTION.md POSTINSTALL.md CHANGELOG.md logo.png l
 COPY start.sh /app/code/start.sh
 
 RUN ln -s /app/code/scripts/aloha-ui.mjs /usr/local/bin/aloha-ui \
+    && bash scripts/build-kernbox-runtime.sh \
     && npm run build \
     && npm run cloudron:verify \
     && npm prune --omit=dev \

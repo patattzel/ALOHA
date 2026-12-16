@@ -6,22 +6,31 @@ import { firefox } from "playwright-core";
 // No public listener, Studio session or provider credentials in the page.
 const origin = "https://preview.invalid";
 const socketPath = process.argv[2] || "/run/aloha/sockets/preview.sock";
+const writable = /\/(?:checks\/test|sockets\/preview)\.sock$/.test(socketPath);
 const plans = existsSync("ui-checks.json") ? JSON.parse(readFileSync("ui-checks.json", "utf8")) : [{ path: "/" }];
 if (!Array.isArray(plans) || !plans.length || plans.length > 10) throw Error("Expected 1–10 UI checks");
 
 async function serve(route) {
   const request = route.request();
   const url = new URL(request.url());
-  if (url.origin !== origin || !["GET", "HEAD"].includes(request.method())) return route.abort();
+  const methods = writable ? ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] : ["GET", "HEAD"];
+  if (url.origin !== origin || !methods.includes(request.method())) return route.abort();
+  const body = request.postDataBuffer();
+  if (body && body.length > 2 * 1024 * 1024) throw Error("Test request too large");
   const headers = await request.allHeaders();
   const response = await new Promise((resolve, reject) => {
     const req = http.request({
       socketPath, method: request.method(), path: url.pathname + url.search,
-      headers: { accept: headers.accept || "*/*", cookie: headers.cookie || "", "hx-request": headers["hx-request"] || "" },
+      headers: {
+        host: url.host, "x-aloha-external-proto": "https", "x-aloha-client-ip": "127.0.0.1",
+        ...Object.fromEntries(Object.entries(headers).filter(([key]) =>
+          ["accept", "cookie", "content-type", "origin", "x-csrf-token"].includes(key) || key.startsWith("hx-"))),
+        ...(body ? { "content-length": body.length } : {})
+      },
       signal: AbortSignal.timeout(5000)
     }, resolve);
     req.on("error", reject);
-    req.end();
+    req.end(body);
   });
   const chunks = [];
   let bytes = 0;
@@ -61,6 +70,16 @@ try {
       });
       const response = await page.goto(origin + plan.path);
       if (!response?.ok()) throw Error("Page did not load");
+      const steps = plan.steps ?? [];
+      if (!Array.isArray(steps) || steps.length > 30) throw Error("Expected up to 30 steps");
+      for (const step of steps) {
+        const expand = value => value.replaceAll("{{width}}", String(width));
+        if (step.fill) await page.locator(step.fill).fill(expand(step.value));
+        else if (step.click) await page.locator(step.click).click();
+        else if (step.visible) await page.locator(step.visible).first().waitFor({ state: "visible" });
+        else if (step.text) await page.getByText(expand(step.text)).first().waitFor({ state: "visible" });
+        else throw Error("Unknown UI step");
+      }
       if (plan.click) await page.locator(plan.click).click();
       await page.locator(plan.visible || "body").first().waitFor({ state: "visible" });
       if (plan.text) await page.getByText(plan.text).first().waitFor({ state: "visible" });

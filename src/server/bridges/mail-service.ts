@@ -921,7 +921,7 @@ export class MailService {
     return messages;
   }
 
-  public startImapPolling(appSocketPath?: string, intervalMs = 30_000): void {
+  public startImapPolling(appSocketPath?: string | (() => string), intervalMs = 30_000): void {
     this.stopImapPolling();
     if (!this.isImapConfigured()) {
       return;
@@ -931,7 +931,7 @@ export class MailService {
       if (this.imapPollingInFlight) return;
       this.imapPollingInFlight = true;
       try {
-        await this.pollImapOnce(appSocketPath);
+        await this.pollImapOnce(typeof appSocketPath === "function" ? appSocketPath() : appSocketPath);
       } catch {
         // Swallow polling transient network errors; next interval retries cleanly
       } finally {

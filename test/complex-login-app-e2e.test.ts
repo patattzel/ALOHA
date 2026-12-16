@@ -384,7 +384,10 @@ test("Full ALOHA Studio E2E with real OpenResty, Lapis portal-auth login/RBAC, m
     });
     assert.equal(inboundSim.status, 200);
     const adminAfterMail = await reqWithJar(`${platform.liveUrl}/admin`, adminJar);
-    assert.match(adminAfterMail.text, /Soundcheck Time Confirmed/);
+    assert.doesNotMatch(adminAfterMail.text, /Soundcheck Time Confirmed/);
+    const previewDb = new DatabaseSync(join(dataDir, "app", "preview", "test.db"), { readOnly: true });
+    assert.equal(previewDb.prepare("SELECT count(*) AS n FROM announcements WHERE title LIKE '%Soundcheck Time Confirmed%'").get()?.n, 1);
+    previewDb.close();
 
     // 7. Data Inspector & Zero-Cost Appearance Update
     const usersApi = await reqWithJar(`${platform.studioUrl}/api/data/users`, studioJar);
