@@ -717,6 +717,69 @@
       "creationDate": "Thu, 17 Dec 2026 07:42:47 GMT",
       "ts": "Thu, 17 Dec 2026 07:42:47 GMT",
       "publishState": "published"
+    },
+    "0.5.0": {
+      "manifest": {
+        "id": "org.alohastudio.cloudronapp",
+        "title": "ALOHA Studio",
+        "author": "ALOHA Studio Contributors",
+        "tagline": "Build & host self-healing live OpenResty/Lapis/HTMX web apps with your favorite AI CLI",
+        "description": "ALOHA Studio brings André Staltz's **ALOHA Stack** (Agents, Lapis/Lua, OpenResty, HTMX, Alpine.js) to Cloudron 10+ as a calm, no-jargon workspace for building and hosting live web apps—including full multi-page apps with user login, RBAC, password resets, and email workflows.\n\n### Highlights\n\n- **1 ALOHA Site = 1 Cloudron Installation:** Native Cloudron backups, staging clones, dedicated `sendmail` & `recvmail` mailboxes, and SQLite WAL or PostgreSQL 18 per site.\n- **Isolated previews and release checks** keep edits away from production data. Separate Linux users run live apps, CLI agents and tests. Firefox checks interactions on mobile and desktop. Optional Kernbox VMs run Lua and SQL tests.\n- **Complex Sites Out of the Box:** Built-in `aloha.auth` (registration, `scrypt` passwords, HTTP-only sessions, CSRF protection, password resets, magic links, admin/member roles), `aloha.mail`, `aloha.http`, `aloha.cron`, and `aloha.storage`.\n- **AI account sign-in** supports ChatGPT via Codex, Claude via Claude Code and Google via Antigravity. Use a supported account without a model API key, or choose a provider API or Ollama.\n- **Code + DB Time Machine & Appearance Studio:** 2-way restore (*Design & Features Only* vs. *Full incl. Data*), zero-cost CSS token presets, Click-to-Edit inspector, and hardened self-healing with a 3-attempt circuit breaker.",
+        "changelog": "- Every candidate, including existing sites without a UI plan or Kernbox, runs local Firefox checks at six widths with disposable SQLite data. Checks cover clipping, overlap, touch targets, navigation and forms.\n- A configured AI account receives synthetic screenshots for visual review. A failed review blocks release. AI edits can repair a draft twice and retest. Account limits apply.\n- History can hold the current live version or publish and hold a tested checkpoint. Changing the live version leaves your draft and database snapshots alone. Releasing the hold resumes the configured behavior for future edits.\n- Existing UI plans now run at six widths. Use {{width}} in unique fields and update any SQL assertions that assumed two executions.",
+        "postInstallMessage": "# Welcome to ALOHA Studio\n\nYour live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.\n\n1. Choose **Site & Access → AI account** to sign in with ChatGPT, Claude or Google Antigravity. The connection is shared with users who have Studio access. Your provider's plan limits apply.\n2. Describe the first task someone should be able to complete. Start from a blank page or pick a starter.\n3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Firefox checks six widths automatically. Add `ui-checks.json` for specific workflows. A selected AI account receives screenshots of test pages, including static content, for visual review. Keep test data synthetic.\n4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.\n5. Before a large edit, choose **History → Hold live version**. Try **Test and repair with AI**. Choose **Publish & hold** to switch to a checked version while keeping your draft and current database. **Release hold** resumes normal publishing for future edits.\n\n[Kernbox VM checks are optional](https://github.com/patattzel/ALOHA/blob/v0.5.0/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.",
+        "version": "0.5.0",
+        "manifestVersion": 2,
+        "minBoxVersion": "10.0.0",
+        "httpPort": 3000,
+        "healthCheckPath": "/health",
+        "memoryLimit": 1073741824,
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA/366251af334a43f01d221c2e2ca31e7d04a6dfc1/logo.png",
+        "mediaLinks": [
+          "https://raw.githubusercontent.com/patattzel/ALOHA/366251af334a43f01d221c2e2ca31e7d04a6dfc1/logo.png"
+        ],
+        "addons": {
+          "localstorage": {
+            "sqlite": {
+              "paths": [
+                "/app/data/studio/events.db",
+                "/app/data/app/data/app.db"
+              ]
+            }
+          },
+          "oidc": {
+            "loginRedirectUri": "/auth/callback",
+            "logoutRedirectUri": "/"
+          },
+          "sendmail": {
+            "optional": true,
+            "supportsDisplayName": true
+          },
+          "recvmail": {},
+          "postgresql": {
+            "optional": true
+          }
+        },
+        "tags": [
+          "ai",
+          "nocode",
+          "aloha",
+          "openresty",
+          "lapis",
+          "htmx",
+          "agents"
+        ],
+        "website": "https://github.com/patattzel/ALOHA",
+        "documentationUrl": "https://github.com/patattzel/ALOHA#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA/tree/366251af334a43f01d221c2e2ca31e7d04a6dfc1",
+        "packagerName": "patattzel",
+        "packagerUrl": "https://github.com/patattzel",
+        "contactEmail": "patattzel@users.noreply.github.com",
+        "dockerImage": "ghcr.io/patattzel/aloha-studio@sha256:cab0908e4853c545b7b1ff5139c655e9716eb3af3d1438359c49a6fdc333ee27"
+      },
+      "creationDate": "Thu, 17 Dec 2026 19:51:16 GMT",
+      "ts": "Thu, 17 Dec 2026 19:51:16 GMT",
+      "publishState": "published"
     }
   }
 }
