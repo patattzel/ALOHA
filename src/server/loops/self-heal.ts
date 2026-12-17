@@ -60,7 +60,7 @@ export class SelfHealService {
     const open = events.filter((e) => e.circuitState === "open" || e.circuitState === "healing");
 
     let pendingPublishCount = 0;
-    if (config.publishMode === "safe" && config.publishedCommitSha) {
+    if ((config.liveHeld || config.publishMode === "safe") && config.publishedCommitSha) {
       const cps = await this.deps.timeMachine.listCheckpoints(30, config.publishedCommitSha, config.lastGoodCommitSha);
       for (const cp of cps) {
         if (cp.sha === config.publishedCommitSha) break;
@@ -182,7 +182,7 @@ export class SelfHealService {
     const coolingDown = input.source !== "drill" && Date.now() - this.lastAttemptAt < 30_000;
     if (
       record.attemptCount >= MAX_HEAL_ATTEMPTS_PER_WINDOW ||
-      input.observeOnly || activelyEditing || coolingDown ||
+      config.liveHeld || input.observeOnly || activelyEditing || coolingDown ||
       !config.agentConfig.autoHealEnabled || this.healingInFlight
     ) {
       const health = await this.broadcastHealth();
@@ -274,7 +274,9 @@ export class SelfHealService {
       // Heal attempt failed
       if (nextAttempt >= MAX_HEAL_ATTEMPTS_PER_WINDOW) {
         const rolledBackToSha = await this.deps.orchestrator.withWorkspaceLock(async () => {
-          if (!(await this.deps.timeMachine.isCleanCheckpoint(expectedSha))) {
+          const current = this.deps.getSiteConfig();
+          if (current.liveHeld || current.publishedCommitSha !== expectedSha ||
+              !(await this.deps.timeMachine.isCleanCheckpoint(expectedSha))) {
             throw new Error("Workspace changed before rollback");
           }
           return this.tripCircuitBreaker(fingerprint, input);

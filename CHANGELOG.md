@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0] - 2026-12-17
+
+- Every candidate, including existing sites without a UI plan or Kernbox, runs local Firefox checks at six widths with disposable SQLite data. Checks cover clipping, overlap, touch targets, navigation and forms.
+- A configured AI account receives synthetic screenshots for visual review. A failed review blocks release. AI edits can repair a draft twice and retest. Account limits apply.
+- History can hold the current live version or publish and hold a tested checkpoint. Changing the live version leaves your draft and database snapshots alone. Releasing the hold resumes the configured behavior for future edits.
+- Existing UI plans now run at six widths. Use {{width}} in unique fields and update any SQL assertions that assumed two executions.
+
 ## [0.4.2] - 2026-12-17
 
 - On phones, switch between the full-width terminal and preview. Use the bottom navigation for Workspace, Data & Mail, History and Settings. The top-right menu opens the live site, theme switch, code editor and sign-out action.

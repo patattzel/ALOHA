@@ -54,6 +54,7 @@ export interface SiteConfig {
   publishMode: PublishMode;
   safeMode: boolean;
   dailyBudgetUsd: number;
+  liveHeld?: boolean;
   publishedCommitSha: string | null;
   lastGoodCommitSha: string | null;
   liveOriginUrl: string;

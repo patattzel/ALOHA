@@ -668,7 +668,8 @@ function handleWsEvent(event: StudioWsEvent): void {
       b.config = event.config;
       renderTopbar();
       renderPreviewToolbar();
-      if (state.activeTab === "settings") renderMainBody();
+      renderPreviewChrome();
+      if (state.activeTab === "settings" || state.activeTab === "history") renderMainBody();
       break;
     case "theme":
       b.theme = normalizeThemeTokens(event.theme);
@@ -690,6 +691,10 @@ function handleWsEvent(event: StudioWsEvent): void {
       }
       break;
     case "checkpoint": {
+      if (event.checkpoint.isPublished && b.config.publishedCommitSha !== event.checkpoint.sha) {
+        b.config.lastGoodCommitSha = b.config.publishedCommitSha;
+        b.config.publishedCommitSha = event.checkpoint.sha;
+      }
       const exists = b.checkpoints.some((c) => c.sha === event.checkpoint.sha);
       b.checkpoints = exists
         ? b.checkpoints.map((c) => (c.sha === event.checkpoint.sha ? event.checkpoint : c))
@@ -1353,8 +1358,9 @@ function renderTopbar(): void {
       </div>
 
       ${
-        isSafePublish
-          ? `
+        config.liveHeld
+          ? `<button id="btn-held" class="btn is-active" title="Manage live version in History">${icon("lock", 14)} Live held</button>`
+          : isSafePublish ? `
         <button id="btn-publish" class="btn ${pendingCount > 0 ? "btn-primary" : ""}" title="${pendingCount > 0 ? "Publish preview changes to live site" : "Live site is up to date"}">
           ${icon(pendingCount > 0 ? "rocket" : "check", 14)}
           <span>${pendingCount > 0 ? "Publish" : "Published"}</span>
@@ -1442,6 +1448,7 @@ function renderTopbar(): void {
     renderTopbar();
   });
 
+  document.getElementById("btn-held")?.addEventListener("click", () => switchPrimaryTab("history"));
   document.getElementById("btn-publish")?.addEventListener("click", async () => {
     const btn = document.getElementById("btn-publish") as HTMLButtonElement | null;
     if (btn) btn.disabled = true;
@@ -2278,7 +2285,9 @@ function renderPreviewChrome(): void {
 
   const isTurbo = b.config.publishMode === "turbo";
   const pending = b.health.pendingPublishCount ?? 0;
-  const statusPill = isTurbo
+  const statusPill = b.config.liveHeld
+    ? `<span class="pill pill-accent">Preview · live held</span>`
+    : isTurbo
     ? `<span class="pill pill-accent">Instant Live</span>`
     : pending > 0
       ? `<span class="pill pill-warning">Preview · ${escapeHtml(pending)} unpublished</span>`
@@ -3845,7 +3854,11 @@ function getCheckpointOriginMeta(trigger: string): { label: string; ic: IconName
 function renderTimeMachineTab(main: HTMLElement): void {
   const b = state.bootstrap;
   if (!b) return;
-  const checkpoints = b.checkpoints ?? [];
+  const live = b.config.publishedCommitSha;
+  const held = Boolean(b.config.liveHeld);
+  const checkpoints = b.checkpoints.map(cp => ({
+    ...cp, isPublished: cp.sha === live, isLastGood: cp.sha === b.config.lastGoodCommitSha
+  }));
 
   const groups: Record<"Today" | "Yesterday" | "Older", CheckpointSummary[]> = {
     Today: [],
@@ -3862,7 +3875,7 @@ function renderTimeMachineTab(main: HTMLElement): void {
         <div class="page-header">
           <div>
             <h1 class="page-title">Time Machine</h1>
-            <p class="page-subtitle">Every prompt, appearance adjustment, security check, and self-heal is saved with its database snapshot.</p>
+            <p class="page-subtitle">Choose what visitors see while you keep editing your draft.</p>
           </div>
           <span class="pill pill-success">
             ${icon("shield", 13)}
@@ -3870,6 +3883,16 @@ function renderTimeMachineTab(main: HTMLElement): void {
           </span>
         </div>
 
+        <section class="card card-pad live-control" aria-label="Live version">
+          <div>
+            <h2 class="card-title">${icon(held ? "lock" : "globe", 15)} ${held ? "Live version held" : "Live for visitors"} <code class="sha-badge">${escapeHtml(live?.slice(0, 7) ?? "—")}</code></h2>
+            <p class="card-desc">${held
+              ? "Edits stay in preview. Releasing the hold leaves this version live until the next publication."
+              : "Hold the live version to pause automatic publishing and rollbacks. Your draft stays editable."}</p>
+            <p class="card-desc">Publish &amp; hold switches the live code after checks. It keeps your draft and current database. Restore replaces your draft.</p>
+          </div>
+          ${live ? `<button type="button" id="btn-hold" class="btn">${held ? "Release hold" : "Hold live version"}</button>` : ""}
+        </section>
         ${
           checkpoints.length === 0
             ? `<div class="card card-pad empty-state">No saved versions yet. Make an edit in Design or Appearance to create your first checkpoint.</div>`
@@ -3901,12 +3924,13 @@ function renderTimeMachineTab(main: HTMLElement): void {
                             ${cp.snapshotDb ? `<span class="tabular">DB snapshot${snapSize ? ` (${escapeHtml(snapSize)})` : ""}</span>` : `<span>Code only</span>`}
                           </div>
                         </div>
-                        <div style="display:flex;align-items:center;gap:8px;">
+                        <div class="version-actions">
+                          ${cp.isPublished ? "" : `<button type="button" class="btn btn-sm btn-primary" data-live-sha="${escapeHtml(cp.sha)}">${icon("rocket", 13)} Publish &amp; hold</button>`}
                           <button type="button" class="btn btn-sm" data-diff-sha="${escapeHtml(cp.sha)}">
                             ${icon("code", 13)}
                             <span>Diff</span>
                           </button>
-                          <button type="button" class="btn btn-sm btn-primary" data-restore-sha="${escapeHtml(cp.sha)}">
+                          <button type="button" class="btn btn-sm" data-restore-sha="${escapeHtml(cp.sha)}">
                             ${icon("undo", 13)}
                             <span>Restore</span>
                           </button>
@@ -3924,6 +3948,35 @@ function renderTimeMachineTab(main: HTMLElement): void {
       </div>
     </div>
   `;
+
+  const chooseLive = async (button: HTMLButtonElement) => {
+    const sha = button.dataset.liveSha || live;
+    if (!sha || !live) return;
+    const switching = sha !== live;
+    if (switching && !window.confirm(
+      `Publish and hold ${sha.slice(0, 7)} for visitors? This tests the saved code against fresh data. Check compatibility with your current database. Your draft and database will not be restored.`
+    )) return;
+    if (!switching && held && b.config.publishMode === "turbo" &&
+        !window.confirm("Resume Instant Live? The next successful edit can replace the live version.")) return;
+    const hold = switching || !held;
+    main.querySelectorAll<HTMLButtonElement>("[data-live-sha], #btn-hold, [data-restore-sha]").forEach(el => el.disabled = true);
+    button.textContent = switching ? "Testing version…" : "Saving…";
+    try {
+      const res = await studioApi.publish(sha, hold, live);
+      if (res.config) b.config = res.config;
+      if (res.health) b.health = res.health;
+      if (res.checkpoints) b.checkpoints = res.checkpoints;
+      addToast(hold ? `Live version ${sha.slice(0, 7)} held.` : "Hold released. Live code unchanged.", "success");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Could not switch live version.", "danger");
+    } finally {
+      renderTopbar();
+      if (state.activeTab === "history") renderMainBody();
+    }
+  };
+  main.querySelectorAll<HTMLButtonElement>("[data-live-sha], #btn-hold").forEach(btn => {
+    btn.addEventListener("click", () => void chooseLive(btn));
+  });
 
   main.querySelectorAll<HTMLButtonElement>("[data-diff-sha]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3953,7 +4006,7 @@ let returnToSetup = false;
 function accountControls(id: AiAccount, installed: boolean): string {
   return `
     <div class="field" data-account-panel>
-      <p class="card-desc">Use ${AI_ACCOUNTS[id].label} and its default model for edits, reviews and repairs. The provider’s plan limits apply. The API budget does not cover account usage. Everyone with Studio access can use this connection.</p>
+      <p class="card-desc">Use ${AI_ACCOUNTS[id].label} and its default model for edits, reviews and repairs. Test screenshots are sent to this account for visual review. The provider’s plan limits apply. The API budget does not cover account usage. Everyone with Studio access can use this connection.</p>
       <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
         <button type="button" class="btn" data-account-login>${installed ? "Sign in" : "Install &amp; sign in"}</button>
         <button type="button" class="btn" data-account-logout hidden>Sign out</button>
@@ -4118,8 +4171,9 @@ function renderShareAiTab(main: HTMLElement): void {
 
           <section class="field">
             <strong>Release checks</strong>
-            <p>${b.kernboxEnabled ? "Kernbox required · Firefox, Lua and SQLite" : "Local checks · OpenResty and SQLite, plus Firefox when ui-checks.json is present. Set the Kernbox URL and token on the server to enable VM tests."}</p>
-            <p>Each run starts with empty test data. AI repairs can incur costs. Turbo publishes successful repairs automatically.</p>
+            <p>Firefox checks every draft at 320, 375, 390, 430, 768 and 1366 px using fresh SQLite data. Add ui-checks.json for specific user journeys. ${b.kernboxEnabled ? "Kernbox also checks Lua and SQLite." : "No Kernbox required."}</p>
+            <p>${config.agentConfig.accountAdapter ? "Your signed-in AI reviews test screenshots. Account limits apply." : "Connect an AI account for screenshot review. AI repairs can incur costs."}
+            ${config.liveHeld ? "Live version held. Repairs stay in preview." : "Instant Live publishes successful repairs automatically."}</p>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button type="button" class="btn btn-secondary" data-check="test">Test draft</button>
               <button type="button" class="btn btn-secondary" data-check="repair">Test and repair with AI</button>
@@ -4304,7 +4358,7 @@ function renderShareAiTab(main: HTMLElement): void {
         renderTopbar();
         renderMainBody();
         addToast(
-          publishMode === "safe"
+          res.config.liveHeld ? "Live version held. This mode applies after release." : publishMode === "safe"
             ? "Safe Mode enabled: review changes in Preview before publishing."
             : "Instant Live enabled: validated changes go live automatically.",
           "success"
@@ -4804,7 +4858,7 @@ function renderModal(): void {
 
   if (m.kind === "restore") {
     const cp = m.checkpoint;
-    const hasDb = Boolean(cp.snapshotDb);
+    const hasDb = Boolean(cp.snapshotDb) && !state.bootstrap?.config.liveHeld;
     root.innerHTML = `
       <div id="modal-backdrop" class="modal-backdrop">
         <div class="modal-dialog" role="dialog" aria-label="Restore Version">
@@ -4829,7 +4883,7 @@ function renderModal(): void {
                 ${
                   hasDb
                     ? `Atomically restores code and database snapshot (${escapeHtml(cp.snapshotDb)}${cp.snapshotBytes ? ` · ${escapeHtml(formatBytes(cp.snapshotBytes))}` : ""}).`
-                    : "No database snapshot was captured for this checkpoint."
+                    : state.bootstrap?.config.liveHeld ? "Release the live hold before restoring production data." : "No database snapshot was captured for this checkpoint."
                 }
               </div>
             </button>

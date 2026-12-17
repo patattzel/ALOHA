@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { firefox } from "playwright-core";
 import { accountStatus, buildCliInvocation } from "../src/server/agents/cli-adapters.js";
+import { reviewScreenshots } from "../src/server/agents/visual-review.js";
 import { createAlohaPlatform } from "../src/server/index.js";
 import { LocalDirectRuntimeBackend } from "../src/server/runtime/launcher.js";
 
@@ -35,7 +36,24 @@ fi
 echo "$@" | grep -q -- '--skip-git-repo-check'
 echo "$@" | grep -q -- 'forced_login_method="chatgpt"'
 if echo "$@" | grep -q -- '--model'; then exit 82; fi
-if [ -e "$HOME/tried" ]; then
+if echo "$@" | grep -q -- '--image'; then
+  echo "$@" | grep -q -- '--sandbox read-only'
+  [ -s "$PWD/0-320.jpg" ]
+  [ -s "$PWD/5-1366.jpg" ]
+  [ ! -f "$PWD/app.lua" ]
+  if [ -f "$HOME/needs-layout" ]; then
+    echo '{"type":"item.completed","item":{"type":"agent_message","text":"FIX: Navigation crowded at 320px"}}'
+    exit 0
+  fi
+  touch "$HOME/visual"
+  echo '{"type":"item.completed","item":{"type":"agent_message","text":"PASS"}}'
+  exit 0
+fi
+if [ -f "$HOME/needs-layout" ]; then
+  echo "$@" | grep -q 'Navigation crowded at 320px'
+  echo '<h1>Responsive header</h1>' > views/index.etlua
+  rm "$HOME/needs-layout"
+elif [ -e "$HOME/tried" ]; then
   echo "$@" | grep -q 'homepage failed'
   cp "$HOME/original" app.lua
   echo '<h1>Repaired using account</h1>' > views/index.etlua
@@ -82,11 +100,18 @@ test("ChatGPT session runs edits and retries with no proxy token, then fails clo
     const run = () => platform.orchestrator.enqueueRun({ prompt: "Update heading", trigger: "user-prompt" });
     const done = await run();
     assert.ok(done.ok, done.summary);
+    assert.ok(existsSync(join(home, "visual")));
     assert.equal(done.summary, "Updated from account");
     assert.equal(done.checkpoint?.agent, "codex");
     assert.equal(done.costUsd, 0);
     assert.match(await (await fetch(platform.liveUrl)).text(), /Repaired using account/);
     assert.equal(existsSync(join(root, "app/repo/login")), false);
+    writeFileSync(join(home, "needs-layout"), "1");
+    platform.eventsDb.saveSiteConfig({ ...platform.eventsDb.getSiteConfig()!, liveHeld: true });
+    assert.match(await platform.orchestrator.testDraft(true), /saved in preview/);
+    assert.match(readFileSync(join(root, "app/repo/views/index.etlua"), "utf8"), /Responsive header/);
+    assert.match(await (await fetch(platform.liveUrl)).text(), /Repaired using account/);
+    assert.equal(tokens, 0);
     writeFileSync(join(home, "login"), "Not logged in");
     const expired = await run();
     assert.equal(expired.ok, false);
@@ -135,4 +160,42 @@ test("Studio account login returns to setup and persists the selected connection
     await platform.stop();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("Claude and Antigravity image reviews require a complete, supported response", async () => {
+  const { root, tools, home } = setup();
+  const runtime = new LocalDirectRuntimeBackend(home);
+  const images = [320, 375, 390, 430, 768, 1366].map(width => ({ width, data: "/9j/" + "A".repeat(75000) }));
+  const review = (id: "claude-code" | "antigravity") => reviewScreenshots(id, images, runtime, tools, join(root, "reviews"));
+  try {
+    writeFileSync(join(tools, "bin/claude"), `#!${process.execPath}
+if (process.argv[2] === "auth") {
+  console.log(JSON.stringify({loggedIn:true,authMethod:"claude.ai"}));
+} else {
+  const msg = JSON.parse(require("fs").readFileSync(0, "utf8"));
+  const images = msg.message.content.filter(c => c.type === "image" && c.source.media_type === "image/jpeg");
+  if (images.length !== 6 || process.argv[process.argv.indexOf("--tools") + 1] !== "") process.exit(2);
+  console.log(JSON.stringify({type:"result",result:"PASS"}));
+}`, { mode: 0o755 });
+    await review("claude-code");
+    writeFileSync(join(tools, "bin/agy"), `#!${process.execPath}
+if (process.argv[2] === "login") { console.log("Signed in"); process.exit(0); }
+const mode = require("fs").readFileSync(process.env.HOME + "/mode","utf8");
+const send = msg => console.log(JSON.stringify({jsonrpc:"2.0", ...msg}));
+require("readline").createInterface({input:process.stdin}).on("line", line => {
+  const {id, method, params} = JSON.parse(line);
+  if (method === "initialize") send({id,result:{agentCapabilities:{promptCapabilities:{image:mode !== "unsupported"}}}});
+  if (method === "session/new") send({id,result:{sessionId:"review"}});
+  if (method === "session/prompt") {
+    if (params.prompt.filter(c => c.type === "image" && c.mimeType === "image/jpeg").length !== 6) process.exit(2);
+    send({method:"session/update",params:{update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text:"PASS"}}}});
+    send({id,result:{stopReason:mode}});
+  }
+});`, { mode: 0o755 });
+    for (const mode of ["end_turn", "cancelled", "unsupported"]) {
+      writeFileSync(join(home, "mode"), mode);
+      if (mode === "end_turn") await review("antigravity");
+      else await assert.rejects(review("antigravity"), /No valid screenshot review/);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

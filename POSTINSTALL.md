@@ -4,7 +4,8 @@ Your live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.
 
 1. Choose **Site & Access → AI account** to sign in with ChatGPT, Claude or Google Antigravity. The connection is shared with users who have Studio access. Your provider's plan limits apply.
 2. Describe the first task someone should be able to complete. Start from a blank page or pick a starter.
-3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Add `ui-checks.json` to test interactions in Firefox at both screen widths.
+3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Firefox checks six widths automatically. Add `ui-checks.json` for specific workflows. A selected AI account receives screenshots of test pages, including static content, for visual review. Keep test data synthetic.
 4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.
+5. Before a large edit, choose **History → Hold live version**. Try **Test and repair with AI**. Choose **Publish & hold** to switch to a checked version while keeping your draft and current database. **Release hold** resumes normal publishing for future edits.
 
-[Kernbox VM checks are optional](https://github.com/patattzel/ALOHA/blob/v0.4.2/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.
+[Kernbox VM checks are optional](https://github.com/patattzel/ALOHA/blob/v0.5.0/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.

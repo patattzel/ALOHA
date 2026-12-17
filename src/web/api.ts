@@ -411,10 +411,10 @@ export const studioApi = {
     return requestJson("/api/tests/run", { method: "POST", body: JSON.stringify({ repair }) });
   },
 
-  async publish(sha?: string): Promise<PublishResponse> {
+  async publish(sha?: string, hold?: boolean, expectedLiveSha?: string): Promise<PublishResponse> {
     return requestJson<PublishResponse>("/api/publish", {
       method: "POST",
-      body: JSON.stringify(sha ? { sha } : {})
+      body: JSON.stringify({ sha, hold, expectedLiveSha })
     });
   },
 

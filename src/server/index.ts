@@ -4,6 +4,7 @@ import http from "node:http";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SiteConfig } from "../shared/types.js";
+import { reviewScreenshots } from "./agents/visual-review.js";
 import { AgentOrchestrator } from "./agents/agent-orchestrator.js";
 import { AppRouterServer } from "./app-router.js";
 import { BridgeServer } from "./bridges/bridge-server.js";
@@ -291,7 +292,11 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
   const timeMachine = new TimeMachine({
     // Boot restores a previously accepted version even during a test infrastructure outage.
     checkRelease: async tree => { if (active) await checkRelease(tree); },
-    activateRelease: async (tree, sha) => {
+    heldCommit: () => {
+      const cfg = getSiteConfig();
+      return cfg.liveHeld ? cfg.publishedCommitSha : null;
+    },
+    activateRelease: async (tree, sha, hold) => {
       const candidate = active === slots[0] ? slots[1] : slots[0];
       await appRouter?.waitUntilIdle(candidate.socketPath);
       await runtimeBackend.stopService(candidate.id);
@@ -306,6 +311,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         if (cfg.publishedCommitSha !== sha) {
           cfg.lastGoodCommitSha = cfg.publishedCommitSha || sha;
           cfg.publishedCommitSha = sha;
+          if (hold !== undefined) cfg.liveHeld = hold;
           saveSiteConfig(cfg);
         }
         active = candidate;
@@ -329,19 +335,29 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     : new LocalDirectRuntimeBackend(join(dataDir, "agent-home"));
   const openresty = new OpenRestyManager(runtimeBackend);
 
+  const reviews = join(appBaseDir, "reviews");
   const checkUi = async (root: string, socketPath: string) => {
+    const account = getSiteConfig().agentConfig.accountAdapter;
     const result = await runtimeBackend.runShortTask({
       command: join(REPO_ROOT, "scripts", "aloha-ui.mjs"),
-      args: [socketPath],
+      args: account ? [socketPath, "--review"] : [socketPath],
       cwd: root,
       env: { PATH: process.env.PATH!, HOME: process.env.HOME || "/tmp" },
-      timeoutMs: 60_000
+      timeoutMs: 120_000
     });
-    if (result.timedOut || result.exitCode !== 0) {
+    if (result.timedOut) throw Error("Firefox checks timed out. Live version unchanged.");
+    if (result.exitCode !== 0) {
       if (/browserType.launch:|Executable doesn.t exist/.test(result.stderr)) throw Error("Firefox failed to start. Check the browser installation and test directory permissions.");
       throw new CheckFailure("UI checks failed. Live version unchanged. " + result.stderr.slice(0, 1200));
     }
-    return result.stdout.trim();
+    const lines = result.stdout.trimEnd().split("\n");
+    if (account) {
+      const images = lines.pop();
+      if (!images?.startsWith("ALOHA_IMAGES=")) throw Error("Missing screenshots for account review.");
+      if (account !== getSiteConfig().agentConfig.accountAdapter) throw Error("AI account changed. Retry checks.");
+      await reviewScreenshots(account, JSON.parse(images.slice("ALOHA_IMAGES=".length)), runtimeBackend, toolsDir, reviews);
+    }
+    return lines.join("\n").slice(0, 3000) + (account ? "\nVisual review passed" : "");
   };
 
   const checkRelease = async (tree: string) => {
@@ -372,7 +388,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       try {
         await startInstance({ id: "openresty-test", socketPath, runtimeDir: join(runDir, "nginx-test"), appRoot: root }, test);
         if (!await probeUnixHealth(socketPath, "/")) throw new CheckFailure("Candidate homepage failed. Live version unchanged.");
-        if (kernbox.enabled || existsSync(join(root, "ui-checks.json"))) results.push(await checkUi(root, socketPath));
+        results.push(await checkUi(root, socketPath));
       } finally {
         await runtimeBackend.stopService("openresty-test");
         await test.bridge.stop();
@@ -620,14 +636,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
             studioServerRef?.broadcast({ type: "preview_reload" });
             // Terminal agents write directly to the repo, outside the normal agent queue.
             if (timeMachine.isChecking || !external || !/\.(?:lua|etlua|css|js|html|svg|sql|json)$/i.test(name)) return;
-            const cp = await orchestrator.withWorkspaceLock(async () => {
-              if (revision !== editRevision || !(await timeMachine.hasWorkspaceChanges())) return;
-              const cfg = getSiteConfig();
-              return timeMachine.createCheckpoint({
-                subject: "Save terminal edits", trigger: "terminal", agent: "terminal", model: "unknown",
-                costUsd: 0, safeMode: cfg.safeMode, publishMode: cfg.publishMode
-              });
-            });
+            const cp = await orchestrator.saveTerminalDraft(() => revision === editRevision);
             if (!cp) return;
             studioServerRef?.broadcast({ type: "checkpoint", checkpoint: cp });
             studioServerRef?.broadcast({ type: "config", config: getSiteConfig() });

@@ -58,7 +58,8 @@ export interface TimeMachineOptions {
   luaSdkDir: string;
   maxSnapshots?: number;
   checkRelease?: (tree: string) => Promise<void>;
-  activateRelease?: (tree: string, sha: string) => Promise<void>;
+  heldCommit?: () => string | null;
+  activateRelease?: (tree: string, sha: string, hold?: boolean) => Promise<void>;
 }
 
 export class TimeMachine {
@@ -126,6 +127,7 @@ export class TimeMachine {
     safeMode: boolean;
     publishMode: PublishMode;
   }): Promise<CheckpointSummary> {
+    if (this.options.heldCommit?.()) throw Error("Release the live hold before changing starters.");
     const starterDir = resolve(this.options.templatesDir, "starters", opts.starterId);
     const chosenStarter = existsSync(starterDir)
       ? starterDir
@@ -306,7 +308,8 @@ export class TimeMachine {
       await this.git(["commit", "--allow-empty", "-m", message]);
       const sha = await this.git(["rev-parse", "HEAD"]);
 
-      if (opts.publishMode === "turbo" || opts.forcePublish) {
+      const publish = !this.options.heldCommit?.() && (opts.publishMode === "turbo" || Boolean(opts.forcePublish));
+      if (publish) {
         if (tree !== await this.git(["rev-parse", sha + "^{tree}"])) throw Error("Untested commit");
         await this.activate(dir, sha);
       }
@@ -323,7 +326,7 @@ export class TimeMachine {
         snapshotBytes: snap?.bytes ?? null,
         costUsd: opts.costUsd,
         createdAt,
-        isPublished: opts.publishMode === "turbo" || Boolean(opts.forcePublish),
+        isPublished: publish,
         isLastGood: false
       };
     });
@@ -354,22 +357,23 @@ export class TimeMachine {
     return tree;
   }
 
-  async publishCommit(sha: string | undefined, safeMode: boolean): Promise<string> {
+  async publishCommit(sha: string | undefined, safeMode: boolean, hold?: boolean): Promise<string> {
     if (sha && !/^[a-f0-9]{7,40}$/i.test(sha)) throw new Error("Invalid commit SHA");
-    const targetSha = sha
-      ? await this.git(["rev-parse", sha])
-      : await this.git(["rev-parse", "HEAD"]);
+    const targetSha = await this.git(["rev-parse", "--verify", (sha || "HEAD") + "^{commit}"]);
+    await this.git(["merge-base", "--is-ancestor", targetSha, "HEAD"]);
+    const held = this.options.heldCommit?.();
+    if (held && held !== targetSha && !(hold && sha)) throw Error("Live version held. Choose a version in History.");
 
     const tree = await this.git(["rev-parse", targetSha + "^{tree}"]);
     await this.withTree(tree, safeMode, async (dir) => {
       await this.options.checkRelease?.(dir);
-      await this.activate(dir, targetSha);
+      await this.activate(dir, targetSha, hold);
     });
     return targetSha;
   }
 
-  private async activate(dir: string, sha: string) {
-    if (this.options.activateRelease) return this.options.activateRelease(dir, sha);
+  private async activate(dir: string, sha: string, hold?: boolean) {
+    if (this.options.activateRelease) return this.options.activateRelease(dir, sha, hold);
     rmSync(this.options.publishedDir, { recursive: true, force: true });
     cpSync(dir, this.options.publishedDir, { recursive: true });
     this.setReadOnlyGroupAccess(this.options.publishedDir);
@@ -504,6 +508,9 @@ export class TimeMachine {
   }): Promise<CheckpointSummary> {
     if (!/^[a-f0-9]{7,40}$/i.test(opts.sha)) {
       throw new Error("Invalid commit SHA");
+    }
+    if (this.options.heldCommit?.() && opts.mode === "code_and_data") {
+      throw Error("Release the live hold before restoring production data.");
     }
     const resolvedSha = await this.git(["rev-parse", opts.sha]);
     const checkpoints = await this.listCheckpoints(100);

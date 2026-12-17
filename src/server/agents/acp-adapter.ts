@@ -8,6 +8,7 @@ export interface AcpRunOptions {
   cwd: string;
   env: Record<string, string>;
   prompt: string;
+  images?: string[];
   timeoutMs?: number;
   onUpdate?: (event: { kind: "thought" | "tool" | "message"; text: string }) => void;
 }
@@ -69,6 +70,8 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
       stdio: ["pipe", "pipe", "pipe"]
     });
 
+    child.stdin.on("error", () => child.kill("SIGKILL"));
+    let reviewCompleted = false;
     let nextId = 1;
     let buffer = "";
     let rawLog = "";
@@ -81,7 +84,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
     const sendRpc = (method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
       const id = nextId++;
       const frame = JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n";
-      rawLog += `-> ${frame}`;
+      if (!opts.images) rawLog += `-> ${frame}`;
       return new Promise((resRpc) => {
         pending.set(id, resRpc);
         child.stdin.write(frame);
@@ -97,12 +100,12 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
     }, opts.timeoutMs ?? 120_000);
 
     child.stderr.on("data", (chunk: Buffer) => {
-      rawLog += chunk.toString("utf8");
+      if (!opts.images) rawLog += chunk.toString("utf8");
     });
 
     child.stdout.on("data", (chunk: Buffer) => {
       const s = chunk.toString("utf8");
-      rawLog += s;
+      if (!opts.images) rawLog += s;
       buffer += s;
       let idx: number;
       while ((idx = buffer.indexOf("\n")) !== -1) {
@@ -111,7 +114,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
         if (!line.startsWith("{")) continue;
         try {
           const msg = JSON.parse(line) as Record<string, unknown>;
-          if (typeof msg.id === "number" && pending.has(msg.id)) {
+          if (!msg.method && typeof msg.id === "number" && pending.has(msg.id)) {
             const cb = pending.get(msg.id)!;
             pending.delete(msg.id);
             cb(msg);
@@ -129,11 +132,11 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
             } else if (kind.includes("thought")) {
               opts.onUpdate?.({ kind: "thought", text });
             } else {
-              assistantText += text;
+              if (!opts.images || kind === "agent_message_chunk") assistantText += text;
               opts.onUpdate?.({ kind: "message", text });
             }
           } else if (msg.method === "session/request_permission" && typeof msg.id === "number") {
-            const allowed = isAcpPermissionAllowed(msg.params, opts.cwd);
+            const allowed = !opts.images && isAcpPermissionAllowed(msg.params, opts.cwd);
             child.stdin.write(
               JSON.stringify({
                 jsonrpc: "2.0",
@@ -154,7 +157,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
       clearTimeout(timer);
       if (!closed) {
         closed = true;
-        resolvePromise({ exitCode: code ?? 0, assistantText, rawLog });
+        resolvePromise({ exitCode: opts.images && !reviewCompleted ? 1 : (code ?? 1), assistantText, rawLog });
       }
     });
 
@@ -168,18 +171,22 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
 
     void (async () => {
       try {
-        await sendRpc("initialize", {
+        const init = await sendRpc("initialize", {
           protocolVersion: 1,
           clientInfo: { name: "aloha-studio", version: STUDIO_VERSION },
           capabilities: {}
         });
+        if (opts.images && !(init.result as { agentCapabilities?: { promptCapabilities?: { image?: boolean } } })?.agentCapabilities?.promptCapabilities?.image) {
+          throw Error("ACP server does not support image review");
+        }
         const newRes = await sendRpc("session/new", { cwd: opts.cwd, mcpServers: [] });
         const resultObj = (newRes.result as { sessionId?: string } | undefined) ?? {};
         if (resultObj.sessionId) sessionId = resultObj.sessionId;
-        await sendRpc("session/prompt", {
+        const response = await sendRpc("session/prompt", {
           sessionId,
-          prompt: [{ type: "text", text: opts.prompt }]
+          prompt: [{ type: "text", text: opts.prompt }, ...(opts.images ?? []).map(data => ({ type: "image", mimeType: "image/jpeg", data }))]
         });
+        reviewCompleted = (response.result as { stopReason?: string } | undefined)?.stopReason === "end_turn";
         child.stdin.end();
       } catch {
         child.kill("SIGTERM");

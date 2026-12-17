@@ -700,20 +700,34 @@ export class StudioServer {
 
     this.app.post("/api/publish", async (req, res) => {
       try {
+        const { sha, hold, expectedLiveSha } = req.body ?? {};
+        if (sha !== undefined && (typeof sha !== "string" || !/^[a-f0-9]{7,40}$/i.test(sha))) {
+          throw Error("Invalid checkpoint");
+        }
+        if (hold !== undefined && (typeof hold !== "boolean" || !sha || !expectedLiveSha)) {
+          throw Error("Choose a checkpoint and confirm the current live version.");
+        }
+        const publishedSha = await this.options.orchestrator.withWorkspaceLock(async () => {
+          const cfg = this.options.getSiteConfig();
+          if (expectedLiveSha !== undefined && expectedLiveSha !== cfg.publishedCommitSha) {
+            throw Error("Live version changed. Refresh History before continuing.");
+          }
+          if (hold !== undefined && sha === cfg.publishedCommitSha) {
+            this.options.saveSiteConfig({ ...cfg, liveHeld: hold });
+            return cfg.publishedCommitSha!;
+          }
+          if (hold === false || (cfg.liveHeld && !hold)) throw Error("Live version held. Choose a version in History.");
+          const selected = await this.options.timeMachine.publishCommit(sha, cfg.safeMode, hold);
+          this.options.eventsDb.resetTrippedCircuits();
+          return selected;
+        });
         const config = this.options.getSiteConfig();
-        const reqSha = typeof req.body?.sha === "string" ? req.body.sha : undefined;
-        const publishedSha = await this.options.orchestrator.withWorkspaceLock(() =>
-          this.options.timeMachine.publishCommit(reqSha, config.safeMode)
-        );
-        Object.assign(config, this.options.getSiteConfig());
-        this.options.eventsDb.resetTrippedCircuits();
-        await this.options.onSyncRuntimeConfig();
 
         const card = this.options.eventsDb.addActivityCard({
           runId: publishedSha.slice(0, 7),
           kind: "checkpoint",
-          title: `Published version ${publishedSha.slice(0, 7)} live`,
-          detail: "Verified by syntax & security gate"
+          title: `Live version ${publishedSha.slice(0, 7)}${config.liveHeld ? " held" : ""}`,
+          detail: config.liveHeld ? "New edits stay in preview." : "Automatic publication follows the configured mode."
         });
         const health = await this.options.selfHeal.getHealthStatus();
         const checkpoints = await this.options.timeMachine.listCheckpoints(
@@ -1046,6 +1060,11 @@ export class StudioServer {
           this.options.vault.setSecret("SITE_VISITOR_PASSWORD_HASH", hashScryptPassword(body.sitePassword));
         }
 
+        // An OAuth status check can overlap a live switch. Preserve publication state.
+        const latest = this.options.getSiteConfig();
+        nextConfig.liveHeld = latest.liveHeld;
+        nextConfig.publishedCommitSha = latest.publishedCommitSha;
+        nextConfig.lastGoodCommitSha = latest.lastGoodCommitSha;
         this.options.saveSiteConfig(nextConfig);
         if (prevSafeMode !== nextConfig.safeMode || nextConfig.publishMode === "turbo") {
           await this.options.onSyncRuntimeConfig();

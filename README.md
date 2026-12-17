@@ -30,6 +30,12 @@ The provider's plan, usage limits and any enabled overage charges apply. ALOHA�
 
 The CLI stores its session in the site's agent home, outside the app repository. Anyone with Studio terminal access can use that session. Only connect accounts on trusted installations and protect Cloudron backups. The AI profile export does not include CLI session files.
 
+## Check an existing site before publication
+
+Choose **History → Hold live version** before making large edits. Run **Site & Access → Test and repair with AI**. In History, **Publish & hold** checks a saved version and switches live code while keeping your draft and current database. **Release hold** resumes normal publication for future changes. [Read about holds and data compatibility](docs/aloha-review.md#hold-a-live-version).
+
+[Local Firefox checks](docs/aloha-review.md#ui-tests-available-to-agents) run at six widths, even without a UI plan. With an AI account selected, screenshots of test pages go to the signed-in provider for visual review. They can include static content and fixtures. Provider usage limits apply. Keep sensitive data out of test pages. Older plans expecting two submissions need updating.
+
 Local release checks run without a Kernbox connection. The [optional Kernbox VM](docs/aloha-review.md#automated-kernbox-release-checks) has separate credentials for creating and deleting guests.
 
 ## Documentation

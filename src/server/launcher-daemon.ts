@@ -346,6 +346,8 @@ export class LauncherDaemon {
       });
 
       if (spec.stdin !== undefined) {
+        // A CLI may reject its flags and close stdin before all images arrive.
+        child.stdin.on("error", () => child.kill("SIGKILL"));
         child.stdin.write(spec.stdin);
       }
       child.stdin.end();
@@ -509,6 +511,7 @@ export class LauncherDaemon {
         cwd: spec.cwd,
         env: sanitizedEnv,
         prompt: spec.prompt,
+        images: spec.images,
         timeoutMs: spec.timeoutMs
       });
       return { ok: true, ...res };

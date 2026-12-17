@@ -30,6 +30,7 @@ export interface RuntimeAcpSpec {
   cwd: string;
   env: Record<string, string>;
   prompt: string;
+  images?: string[];
   timeoutMs?: number;
 }
 
@@ -423,6 +424,8 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
       });
 
       if (spec.stdin !== undefined) {
+        // A CLI may reject its flags and close stdin before all images arrive.
+        child.stdin.on("error", () => child.kill("SIGKILL"));
         child.stdin.write(spec.stdin);
       }
       child.stdin.end();
@@ -436,6 +439,7 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
       cwd: spec.cwd,
       env: { HOME: this.agentHome, ...spec.env },
       prompt: spec.prompt,
+      images: spec.images,
       timeoutMs: spec.timeoutMs
     });
   }

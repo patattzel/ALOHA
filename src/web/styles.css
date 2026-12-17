@@ -2921,3 +2921,18 @@ a:hover {
     transition-duration: 0.01ms !important;
   }
 }
+
+.live-control, .version-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.live-control { justify-content: space-between; gap: 16px; }
+.live-control > div { flex: 1 1 300px; }
+.live-control .card-desc { margin-top: 6px; }
+.checkpoint-main { flex-basis: min(100%, 275px); }
+@media (max-width: 767px) {
+  .version-actions { width: 100%; }
+  .version-actions button, .live-control button { flex: 1 0 auto; }
+}

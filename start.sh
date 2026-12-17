@@ -29,6 +29,7 @@ fi
 install -d -m 0751 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${DATA_DIR}/app"
 install -d -m 2770 -o "${CLOUDRON_UID}" -g "${AGENT_GID}" "${DATA_DIR}/app/repo" "${DATA_DIR}/app/preview"
 install -d -m 2750 -o "${CLOUDRON_UID}" -g aloha-test "${DATA_DIR}/app/checks"
+install -d -m 2750 -o "${CLOUDRON_UID}" -g "${AGENT_GID}" "${DATA_DIR}/app/reviews"
 install -d -m 2770 -o "${APP_UID}" -g "${APP_GID}" "${DATA_DIR}/app/data" "${DATA_DIR}/app/uploads"
 install -d -m 2750 -o "${CLOUDRON_UID}" -g "${APP_GID}" "${DATA_DIR}/app/published"
 

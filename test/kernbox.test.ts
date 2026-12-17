@@ -48,9 +48,9 @@ return app`;
         files.push({ path: "ui-checks.json", content: JSON.stringify([{ path: "/", steps: [
           { fill: "input", value: "Row{{width}}" }, { click: "button" }, { text: "Saved Row{{width}}" }
         ] }]) });
-        files.push({ path: "tests/kernbox.sql", content: `CREATE TEMP TABLE verify(n INT CHECK(n = 2));
-          INSERT INTO verify SELECT count(*) FROM entries WHERE name IN ('Row390','Row1366');
-          INSERT INTO verify SELECT 2-count(*) FROM sqlite_master WHERE name LIKE 'live_%';` });
+        files.push({ path: "tests/kernbox.sql", content: `CREATE TEMP TABLE verify(n INT CHECK(n = 6));
+          INSERT INTO verify SELECT count(*) FROM entries WHERE name IN ('Row320','Row375','Row390','Row430','Row768','Row1366');
+          INSERT INTO verify SELECT 6-count(*) FROM sqlite_master WHERE name LIKE 'live_%';` });
         files.push({ path: "tests/kernbox.lua", content: 'assert(require("calc") == 42, "wrong calculation")' });
         files.push({ path: "calc.lua", content: forceFailure || calls.length === 1 ? "return 41" : "return 42" });
       }

@@ -82,7 +82,7 @@ test("terminal writes reach Turbo only after the preview responds successfully",
     assert.equal(response.status, 200);
     assert.doesNotMatch(await response.text(), /Incomplete/);
     writeFileSync(view, "<h1>Terminal version</h1>");
-    for (let i = 0; i < 100 && platform.eventsDb.getSiteConfig()?.publishedCommitSha === config.publishedCommitSha; i++) {
+    for (let i = 0; i < 300 && platform.eventsDb.getSiteConfig()?.publishedCommitSha === config.publishedCommitSha; i++) {
       await sleep(100);
     }
     assert.match(await (await fetch(platform.liveUrl)).text(), /Terminal version/);

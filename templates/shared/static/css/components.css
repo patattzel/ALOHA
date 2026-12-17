@@ -574,14 +574,14 @@
   display: inline-block;
 }
 
-@media (max-width: 720px) {
+@media (max-width: 768px) {
   .aloha-brand, .aloha-nav-links, .aloha-grid > *, .aloha-between > * {
     min-width: 0;
     max-width: 100%;
     overflow-wrap: anywhere;
   }
   .aloha-nav { position: static; }
-  .aloha-nav-links a, .aloha-btn, .aloha-tab {
+  .aloha-nav-links a, footer .aloha-shell a, .aloha-btn, .aloha-tab {
     display: inline-flex;
     align-items: center;
     min-height: 44px;
