@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.6.0] - 2026-12-17
+
+- Swipe vertically in the workspace and sign-in terminals on touch screens. Tap Copy to read a snapshot, select individual passages or copy all buffered text.
+- Open Site & Access → CLI Manager to check and update Antigravity (agy), Claude Code, Codex, Gemini and OpenCode. Choose an exact npm version or a saved build, pin it, review update history or roll back.
+- Studio checks installed tools daily. Automatic installation is opt-in for each CLI. Updates wait for active commands to finish and check startup before and after switching. Existing account files remain in the agent home.
+
 ## [0.5.0] - 2026-12-17
 
 - Every candidate, including existing sites without a UI plan or Kernbox, runs local Firefox checks at six widths with disposable SQLite data. Checks cover clipping, overlap, touch targets, navigation and forms.
