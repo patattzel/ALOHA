@@ -527,7 +527,7 @@ window.addEventListener("message", (event: MessageEvent) => {
     state.pickerEnabled = false;
     sendPickerStateToIframe();
 
-    if (window.innerWidth < 768) {
+    if (phoneLayout.matches) {
       state.mobilePane = "chat";
       renderMobilePaneSwitch();
     }
@@ -726,14 +726,14 @@ function handleWsEvent(event: StudioWsEvent): void {
     case "run_end":
       state.activeRunId = null;
       state.chatPending = false;
-      if (state.mobilePane === "chat" && window.innerWidth < 768) {
+      if (state.mobilePane === "chat" && phoneLayout.matches) {
         state.mobilePreviewUnread = true;
         renderMobilePaneSwitch();
       }
       break;
     case "preview_reload":
       if (event.route) state.previewRoute = event.route;
-      if (state.mobilePane === "chat" && window.innerWidth < 768) {
+      if (state.mobilePane === "chat" && phoneLayout.matches) {
         state.mobilePreviewUnread = true;
         renderMobilePaneSwitch();
       }
@@ -931,7 +931,7 @@ function mountWorkbenchTerminal(): void {
   });
 
   const ro = new ResizeObserver(() => {
-    if (!wbFitAddon || !wbXterm) return;
+    if (!wbFitAddon || !wbXterm || !container.clientWidth || !container.clientHeight) return;
     try {
       wbFitAddon.fit();
       wsClient?.send({
@@ -1253,6 +1253,27 @@ function renderAuthScreen(container: HTMLElement): void {
 
 // ==================== TOPBAR ====================
 
+const phoneLayout = window.matchMedia("(max-width: 767px)");
+phoneLayout.addEventListener("change", () => renderTopbar());
+
+// Safari can resize only the visual viewport when the software keyboard opens.
+// Leave pinch zoom alone and let ResizeObserver refit the terminal.
+function syncKeyboardViewport(): void {
+  const view = window.visualViewport;
+  const root = document.documentElement;
+  const inset = view && view.scale === 1 && window.innerHeight - view.height > 100;
+  root.toggleAttribute("data-keyboard", Boolean(inset));
+  if (view && inset) {
+    root.style.setProperty("--keyboard-height", view.height + "px");
+    root.style.setProperty("--keyboard-top", view.offsetTop + "px");
+  } else {
+    root.style.removeProperty("--keyboard-height");
+    root.style.removeProperty("--keyboard-top");
+  }
+}
+window.visualViewport?.addEventListener("resize", syncKeyboardViewport);
+window.visualViewport?.addEventListener("scroll", syncKeyboardViewport);
+
 function renderTopbar(): void {
   const root = document.getElementById("topbar-root");
   const b = state.bootstrap;
@@ -1264,6 +1285,12 @@ function renderTopbar(): void {
   const liveLabel = rawLiveHref.replace(/^https?:\/\//, "").replace(/\/$/, "") || "live";
   const pendingCount = health.pendingPublishCount ?? 0;
   const isSafePublish = config.publishMode === "safe";
+
+  const themeButton = `
+      <button id="btn-studio-theme" class="btn btn-ghost btn-icon" title="Switch Studio light/dark theme" aria-label="Toggle Studio theme">
+        ${icon(state.studioTheme === "dark" ? "sun" : "moon", 15)}
+        ${phoneLayout.matches ? "Switch theme" : ""}
+      </button>`;
 
   const healthDotClass = `health-dot is-${escapeHtml(health.state)}`;
   const healthShortLabel =
@@ -1310,17 +1337,15 @@ function renderTopbar(): void {
       </button>
       <button class="nav-tab ${state.activeTab === "settings" ? "is-active" : ""}" data-nav-tab="settings" role="tab" aria-selected="${state.activeTab === "settings"}">
         ${icon("shield", 14)}
-        <span>Site &amp; Access</span>
+        <span>${phoneLayout.matches ? "Settings" : "Site &amp; Access"}</span>
       </button>
     </nav>
 
     <div class="topbar-right">
-      <button id="btn-studio-theme" class="btn btn-ghost btn-icon" title="Switch Studio light/dark theme" aria-label="Toggle Studio theme">
-        ${icon(state.studioTheme === "dark" ? "sun" : "moon", 15)}
-      </button>
+      ${phoneLayout.matches ? "" : themeButton}
 
       <div class="health-wrap">
-        <button id="btn-health-pill" class="health-pill" aria-expanded="${state.healthPopoverOpen}" title="${escapeHtml(health.detail)}">
+        <button id="btn-health-pill" aria-label="Site health, ${escapeHtml(healthShortLabel)}" class="health-pill" aria-expanded="${state.healthPopoverOpen}" title="${escapeHtml(health.detail)}">
           <span class="${healthDotClass}"></span>
           <span class="health-label">${escapeHtml(healthShortLabel)}</span>
         </button>
@@ -1344,14 +1369,24 @@ function renderTopbar(): void {
       `
       }
 
+      ${phoneLayout.matches ? `
+        <button class="btn btn-ghost btn-icon" id="btn-site-tools" popovertarget="site-tools" aria-label="Site actions">
+          ${icon("more", 20)}
+        </button>
+        <div id="site-tools" popover="auto">
+          <a class="btn" href="${escapeHtml(liveHref)}" target="_blank" rel="noopener noreferrer">${icon("external-link", 16)} Open live site</a>
+          ${themeButton}
+      ` : ""}
       <button id="btn-expert-toggle" class="btn ${state.expertOpen ? "is-active" : ""}" title="Code Editor, Git Diffs & Logs">
         ${icon("code", 14)}
-        <span class="btn-label-desktop">Code</span>
+        <span>${phoneLayout.matches ? "Code editor" : "Code"}</span>
       </button>
 
       <button id="btn-logout" class="btn btn-ghost btn-icon" title="Sign out (${escapeHtml(b.user.name)})" aria-label="Sign out">
         ${icon("log-out", 15)}
+        ${phoneLayout.matches ? "Sign out" : ""}
       </button>
+      ${phoneLayout.matches ? "</div>" : ""}
     </div>
   `;
 
@@ -1617,7 +1652,7 @@ function renderWorkbenchTabs(): void {
       `
         )
         .join("")}
-      <button id="btn-wb-new-tab" type="button" class="wb-icon-btn" title="New background shell tab">+</button>
+      <button id="btn-wb-new-tab" aria-label="New shell" type="button" class="wb-icon-btn" title="New background shell tab">+</button>
     </div>
     <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
       <button id="btn-wb-skills" type="button" class="wb-icon-btn ${state.skillsDrawerOpen ? "is-active" : ""}" title="Manage AGENTS.md & .agents/skills">
@@ -1706,7 +1741,7 @@ function renderDesignTab(main: HTMLElement): void {
               </button>
             `
             ).join("")}
-            <button id="btn-wb-upload-img" type="button" class="wb-chip" title="Attach or drag-and-drop an image into your workspace">
+            <button id="btn-wb-upload-img" aria-label="Attach image" type="button" class="wb-chip" title="Attach or drag-and-drop an image into your workspace">
               ${icon("upload", 11)}
               <span>Image</span>
             </button>
@@ -1867,13 +1902,13 @@ function renderMobilePaneSwitch(): void {
 
   splitEl.setAttribute("data-mobile-pane", state.mobilePane);
   switchEl.innerHTML = `
-    <button id="mob-btn-chat" type="button" class="mobile-pane-btn ${state.mobilePane === "chat" ? "is-active" : ""}">
+    <button id="mob-btn-chat" type="button" aria-pressed="${state.mobilePane === "chat"}" class="mobile-pane-btn ${state.mobilePane === "chat" ? "is-active" : ""}">
       ${icon("terminal", 14)}
       <span>Terminal</span>
     </button>
-    <button id="mob-btn-preview" type="button" class="mobile-pane-btn ${state.mobilePane === "preview" ? "is-active" : ""}">
+    <button id="mob-btn-preview" type="button" aria-pressed="${state.mobilePane === "preview"}" class="mobile-pane-btn ${state.mobilePane === "preview" ? "is-active" : ""}">
       ${icon("eye", 14)}
-      <span>Live App</span>
+      <span>Preview</span>
       ${state.mobilePreviewUnread ? '<span class="unread-dot" aria-label="Updated"></span>' : ""}
     </button>
   `;
@@ -2131,7 +2166,7 @@ async function submitChatForm(): Promise<void> {
     renderChatFeed();
     renderPreviewToolbar();
     reloadPreviewIframe();
-    if (state.mobilePane === "chat" && window.innerWidth < 768) {
+    if (state.mobilePane === "chat" && phoneLayout.matches) {
       state.mobilePreviewUnread = true;
       renderMobilePaneSwitch();
     }
@@ -2157,7 +2192,7 @@ function renderPreviewToolbar(): void {
     <div class="preview-toolbar-group">
       <button id="btn-click-to-edit" type="button" class="btn ${state.pickerEnabled ? "btn-primary" : ""}" title="Click any element on your live site to insert its reference into the terminal">
         ${icon("mouse-pointer", 14)}
-        <span>${state.pickerEnabled ? "Picking…" : "Pick Element"}</span>
+        <span>${state.pickerEnabled ? "Picking…" : 'Pick<span class="btn-label-desktop"> Element</span>'}</span>
       </button>
 
       <form id="preview-route-form" class="route-bar">
@@ -2183,7 +2218,7 @@ function renderPreviewToolbar(): void {
         </button>
       </div>
 
-      <button id="btn-open-appearance" type="button" class="btn ${state.appearanceOpen ? "is-active" : ""}">
+      <button id="btn-open-appearance" aria-label="Appearance" type="button" class="btn ${state.appearanceOpen ? "is-active" : ""}">
         ${icon("sliders", 14)}
         <span>Appearance</span>
       </button>
@@ -3206,11 +3241,11 @@ function renderDataTab(main: HTMLElement): void {
             <h1 class="page-title">Data, Users &amp; Cloudron Mail</h1>
             <p class="page-subtitle">Manage registered app users, inspect or edit tables, and monitor Cloudron email delivery.</p>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;">
+          <div class="data-controls" style="display:flex;align-items:center;gap:8px;">
             <div class="subtabs" role="tablist" aria-label="Data subsections">
               <button type="button" class="subtab ${state.dataSubTab === "users" ? "is-active" : ""}" data-data-sub="users">
                 ${icon("users", 14)}
-                <span>Site Users</span>
+                <span><span class="btn-label-desktop">Site </span>Users</span>
                 <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.users.length)}</span>
               </button>
               <button type="button" class="subtab ${state.dataSubTab === "tables" ? "is-active" : ""}" data-data-sub="tables">
@@ -3220,7 +3255,7 @@ function renderDataTab(main: HTMLElement): void {
               </button>
               <button type="button" class="subtab ${state.dataSubTab === "mail" ? "is-active" : ""}" data-data-sub="mail">
                 ${icon("mail", 14)}
-                <span>Cloudron Mail</span>
+                <span><span class="btn-label-desktop">Cloudron </span>Mail</span>
                 <span class="pill count-pill" style="background:var(--surface-subtle);">${escapeHtml(state.mailLogs.length)}</span>
               </button>
             </div>
@@ -4447,18 +4482,18 @@ function renderExpertDrawer(): void {
       <aside class="drawer-panel is-wide" role="dialog" aria-label="Expert Mode">
         <div class="drawer-head">
           <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px;">
-            <span style="font-weight:600;font-size:14px;display:inline-flex;align-items:center;gap:6px;">
+            <span class="expert-title">
               ${icon("code", 15)} Expert Mode
             </span>
             <div class="subtabs">
               <button type="button" class="subtab ${state.expertTab === "files" ? "is-active" : ""}" data-expert-tab="files">
-                ${icon("file", 13)} Code &amp; Lua Gate
+                ${icon("file", 13)} <span>Code<span class="btn-label-desktop"> &amp; Lua Gate</span></span>
               </button>
               <button type="button" class="subtab ${state.expertTab === "diff" ? "is-active" : ""}" data-expert-tab="diff">
-                ${icon("clock", 13)} Commit Diff
+                ${icon("clock", 13)} <span><span class="btn-label-desktop">Commit </span>Diff</span>
               </button>
               <button type="button" class="subtab ${state.expertTab === "logs" ? "is-active" : ""}" data-expert-tab="logs">
-                ${icon("terminal", 13)} CLI Logs &amp; Self-Heal
+                ${icon("terminal", 13)} <span>Logs<span class="btn-label-desktop"> &amp; Self-Heal</span></span>
               </button>
             </div>
           </div>
@@ -4510,7 +4545,12 @@ function renderExpertBody(): void {
       <div class="expert-split">
         <div class="expert-file-list" aria-label="Application Files">
           <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 6px 6px;font-size:11px;font-weight:600;color:var(--ink-muted);text-transform:uppercase;">
-            <span>App Files</span>
+            <span class="btn-label-desktop">App Files</span>
+            <select id="expert-file-picker" class="select mono" aria-label="Application file" ${state.files.length ? "" : "disabled"}>
+              ${state.files.map(({ path }) =>
+                `<option value="${escapeHtml(path)}" ${path === state.activeFilePath ? "selected" : ""}>${escapeHtml(path)}</option>`
+              ).join("")}
+            </select>
             <button id="btn-refresh-files" type="button" class="btn btn-ghost btn-icon btn-sm" title="Refresh files">${icon("refresh", 12)}</button>
           </div>
           ${
@@ -4550,6 +4590,10 @@ function renderExpertBody(): void {
 
     document.getElementById("btn-refresh-files")?.addEventListener("click", () => {
       void loadExpertFiles();
+    });
+
+    document.getElementById("expert-file-picker")?.addEventListener("change", (e) => {
+      void openExpertFile((e.target as HTMLSelectElement).value);
     });
 
     body.querySelectorAll<HTMLButtonElement>("[data-open-file]").forEach((btn) => {
@@ -6005,8 +6049,10 @@ document.addEventListener("click", (e) => {
   if (state.healthPopoverOpen) {
     const target = e.target as HTMLElement | null;
     if (target && !target.closest(".health-wrap")) {
+      // Keep the clicked control mounted so the browser can open its popover.
       state.healthPopoverOpen = false;
-      renderTopbar();
+      document.querySelector(".health-popover")?.remove();
+      document.getElementById("btn-health-pill")?.setAttribute("aria-expanded", "false");
     }
   }
 });

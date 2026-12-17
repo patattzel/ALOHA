@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.4.2] - 2026-12-17
+
+- On phones, switch between the full-width terminal and preview. Use the bottom navigation for Workspace, Data & Mail, History and Settings. The top-right menu opens the live site, theme switch, code editor and sign-out action.
+- Larger touch controls, a mobile file picker, a screen-aware status panel and keyboard-aware sizing keep Studio usable on narrow displays.
+- Shared starter layouts adapt to small screens. Existing app designs are preserved.
+
 ## [0.4.1] - 2026-12-17
 
 - Safe Mode now accepts SQL split across fixed string literals in `db.query` and `db.select`. It still blocks concatenating variables into SQL, including simple aliases and parenthesized query variables.

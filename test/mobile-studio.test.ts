@@ -1,0 +1,68 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { firefox } from "playwright-core";
+import { createAlohaPlatform } from "../src/server/index.js";
+
+test("Studio touch navigation keeps workspace, settings, status and editor inside the screen", {
+  skip: !existsSync("dist/web/index.html")
+}, async () => {
+  const root = mkdtempSync(join(tmpdir(), "aloha-mobile-"));
+  const platform = await createAlohaPlatform({
+    dataDir: root, runDir: join(root, "run"), devAuth: true, studioPort: 0, livePort: 0
+  });
+  const browser = await firefox.launch();
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 568 }, hasTouch: true });
+    page.setDefaultTimeout(10000);
+    const inside = async (selector: string) => {
+      const issues = await page.locator(selector).evaluateAll(nodes => nodes.filter(node => {
+        const box = node.getBoundingClientRect();
+        return !box.width || box.left < -1 || box.right > innerWidth + 1 || box.top < -1 || box.bottom > innerHeight + 1;
+      }).map(node => node.id || node.className));
+      assert.deepEqual(issues, [], selector);
+    };
+    const login = await page.request.post(platform.studioUrl + "/auth/dev-login", { data: { username: "owner" } });
+    assert.equal(login.status(), 200);
+    await page.goto(platform.studioUrl + "/_studio/");
+    await page.waitForSelector("#ob-skip-btn");
+    await inside(".modal-dialog, #ob-skip-btn, #ob-next-btn");
+    await page.tap("#ob-skip-btn");
+    for (const [width, height] of [[320, 568], [390, 844], [430, 390]]) {
+      await page.setViewportSize({ width, height });
+      await page.tap("#mob-btn-chat");
+      await inside(".nav-tab, .wb-key-btn, .wb-chip, #workbench-xterm, #btn-publish");
+      assert.equal(await page.locator("#workbench-pane").evaluate(el => el.clientWidth), width);
+      await page.tap("#mob-btn-preview");
+      await inside(".preview-toolbar, #preview-iframe, #btn-open-appearance");
+      assert.equal(await page.locator("#preview-iframe").evaluate(el => el.clientWidth), width);
+      assert.equal(await page.locator("#workbench-pane").isVisible(), false);
+    }
+    await page.setViewportSize({ width: 320, height: 568 });
+    for (const tab of ["data", "history", "settings"]) {
+      await page.tap(`[data-nav-tab="${tab}"]`);
+      await inside(".nav-tab, .page-title, #btn-refresh-data, .data-controls .subtab");
+      assert.equal(await page.locator(".scroll-page").evaluate(el => el.scrollWidth - el.clientWidth), 0, tab);
+    }
+    await page.tap("#btn-health-pill");
+    await inside(".health-popover, #btn-health-close");
+    await page.tap("#btn-site-tools");
+    await page.tap("#btn-expert-toggle");
+    await page.waitForSelector("#expert-file-picker:enabled");
+    await inside("#expert-file-picker, #btn-save-file, #expert-code-editor, #btn-close-expert");
+    await page.selectOption("#expert-file-picker", "config.lua");
+    await page.waitForFunction(() => document.querySelector(".expert-editor-bar")?.textContent?.includes("config.lua"));
+    await page.tap("#btn-close-expert");
+    await page.tap('[data-nav-tab="design"]');
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForSelector("#workbench-pane");
+    await inside("#workbench-pane, #preview-iframe, .nav-tab, #btn-expert-toggle");
+    assert.equal(await page.locator("#mobile-pane-switch").isVisible(), false);
+  } finally {
+    await browser.close();
+    await platform.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -144,7 +144,7 @@
 /* Stat Grid */
 .aloha-stat-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
   gap: calc(var(--aloha-space-unit) * 4);
 }
 
@@ -517,11 +517,11 @@
 }
 
 .aloha-grid-2 {
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr));
 }
 
 .aloha-grid-3 {
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
 }
 
 .aloha-list-row {
@@ -575,6 +575,21 @@
 }
 
 @media (max-width: 720px) {
+  .aloha-brand, .aloha-nav-links, .aloha-grid > *, .aloha-between > * {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .aloha-nav { position: static; }
+  .aloha-nav-links a, .aloha-btn, .aloha-tab {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    max-width: 100%;
+    white-space: normal;
+  }
+  .aloha-field :is(input, select, textarea) { font-size: 1rem; }
+
   .aloha-shell {
     padding-inline: calc(var(--aloha-space-unit) * 3.5);
   }
