@@ -18,10 +18,16 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
     const page = await browser.newPage({ viewport: { width: 320, height: 568 }, hasTouch: true });
     page.setDefaultTimeout(10000);
     const inside = async (selector: string) => {
-      const issues = await page.locator(selector).evaluateAll(nodes => nodes.filter(node => {
-        const box = node.getBoundingClientRect();
-        return !box.width || box.left < -1 || box.right > innerWidth + 1 || box.top < -1 || box.bottom > innerHeight + 1;
-      }).map(node => node.id || node.className));
+      // Query and measure in one browser task so a re-render cannot detach the nodes.
+      const issues = await page.evaluate(selectors => selectors.split(", ").flatMap(part => {
+        const nodes = Array.from(document.querySelectorAll(part));
+        if (!nodes.length) return [part + " missing"];
+        return nodes.flatMap(node => {
+          const { x, y, width, height, right, bottom } = node.getBoundingClientRect();
+          if (width && height && x >= -1 && y >= -1 && right <= innerWidth + 1 && bottom <= innerHeight + 1) return [];
+          return [JSON.stringify({ part, x, y, width, height })];
+        });
+      }), selector);
       assert.deepEqual(issues, [], selector);
     };
     const login = await page.request.post(platform.studioUrl + "/auth/dev-login", { data: { username: "owner" } });
@@ -43,7 +49,11 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
     await page.setViewportSize({ width: 320, height: 568 });
     for (const tab of ["data", "history", "settings"]) {
       await page.tap(`[data-nav-tab="${tab}"]`);
-      await inside(".nav-tab, .page-title, #btn-refresh-data, .data-controls .subtab");
+      if (tab === "data") {
+        await page.waitForSelector("#btn-refresh-data:enabled");
+        await inside("#btn-refresh-data, .data-controls .subtab");
+      }
+      await inside(".nav-tab, .page-title");
       assert.equal(await page.locator(".scroll-page").evaluate(el => el.scrollWidth - el.clientWidth), 0, tab);
     }
     await page.tap("#btn-health-pill");
