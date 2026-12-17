@@ -1,3 +1,4 @@
+import { STUDIO_VERSION } from "../version.js";
 import { spawn } from "node:child_process";
 import { isAbsolute, relative, resolve } from "node:path";
 
@@ -169,7 +170,7 @@ export async function runAcpSession(opts: AcpRunOptions): Promise<AcpRunResult> 
       try {
         await sendRpc("initialize", {
           protocolVersion: 1,
-          clientInfo: { name: "aloha-studio", version: "0.1.0" },
+          clientInfo: { name: "aloha-studio", version: STUDIO_VERSION },
           capabilities: {}
         });
         const newRes = await sendRpc("session/new", { cwd: opts.cwd, mcpServers: [] });

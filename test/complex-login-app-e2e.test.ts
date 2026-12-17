@@ -143,6 +143,7 @@ test("Full ALOHA Studio E2E with real OpenResty, Lapis portal-auth login/RBAC, m
     assert.equal(healthRes.status, 200);
     const healthJson = (await healthRes.json()) as Record<string, unknown>;
     assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.version, JSON.parse(readFileSync("CloudronManifest.json", "utf8")).version);
     assert.equal(healthJson.openrestyPreview, true);
     assert.equal(healthJson.openrestyLive, true);
 

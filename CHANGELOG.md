@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0] - 2026-12-17
+
+- Visitors stay on the last published version during edits. Studio checks the exact Git tree and switches live workers only after successful checks.
+- Preview now uses separate SQLite data, uploads and sessions. Each release check starts with fresh test data. Existing production data stays in place.
+- Sign in with ChatGPT through Codex, Claude through Claude Code or Google through Antigravity under **Site & Access → AI account**. Account runs use the provider's plan and stop if sign-in expires.
+- Test forms and interactions in Firefox at mobile and desktop widths. Enable optional Kernbox runs for SQL and Lua checks in disposable VMs. AI edits can get two repair attempts before publication.
+- New sites can start with a minimal page. Existing sites keep their designs, and agents can use app-specific styles.
+
 ## [0.3.4] - 2026-12-14
 
 - **Auto-Resolve Errors & 1-Click "Mark Resolved":** Open and tripped error alerts now automatically clear when the Preview probe returns HTTP `< 500` after an edit, and both the Health Popover and **Heal Log** drawer now include a 1-click **Mark Resolved** button (`POST /api/errors/resolve`).

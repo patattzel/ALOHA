@@ -1,3 +1,4 @@
+import { STUDIO_VERSION } from "./version.js";
 import crypto from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
@@ -310,7 +311,7 @@ export class StudioServer {
         launcher: launcherOk,
         openrestyPreview: sockets.preview,
         openrestyLive: sockets.live,
-        version: "0.1.0"
+        version: STUDIO_VERSION
       });
     });
 
