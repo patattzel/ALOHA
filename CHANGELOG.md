@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.4.1] - 2026-12-17
+
+- Safe Mode now accepts SQL split across fixed string literals in `db.query` and `db.select`. It still blocks concatenating variables into SQL, including simple aliases and parenthesized query variables.
+- Failed saves and release checks report up to six locations at once. SQL errors include the query line, the concatenation line and a parameterized example for the person or agent repairing the draft.
+
 ## [0.4.0] - 2026-12-17
 
 - Visitors stay on the last published version during edits. Studio checks the exact Git tree and switches live workers only after successful checks.

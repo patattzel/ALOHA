@@ -13,7 +13,7 @@ const token = process.env.ALOHA_TEST_KERNBOX_TOKEN;
 
 for (const vm of [false, true]) {
   test(vm ? "Kernbox runs SQL and Lua on the UI test DB and rejects failing releases" :
-    "AI repairs an isolated failing draft before Turbo publishes it", { skip: vm && !url }, async () => {
+    "AI repairs blocked SQL and then a failing homepage before Turbo publishes", { skip: vm && !url }, async () => {
     const root = mkdtempSync(join(tmpdir(), "aloha-kb-"));
     const calls: string[] = [];
     const app = (bad: boolean) => `
@@ -36,7 +36,14 @@ return app`;
       let body = "";
       for await (const chunk of req) body += chunk;
       calls.push(body);
-      const files = [{ path: "app.lua", content: app(calls.length === 1) }];
+      const content = !vm && calls.length === 1
+        ? app(false).replace('  db.query("INSERT INTO entries VALUES (?)", self.params.name)', [
+            '  local sql = "INSERT INTO entries VALUES (" .. self.params.name .. ")"',
+            '  db.query(sql)',
+            '  db.select("* FROM entries WHERE name = " .. self.params.name)'
+          ].join("\n"))
+        : app(!vm && calls.length === 2);
+      const files = [{ path: "app.lua", content }];
       if (vm) {
         files.push({ path: "ui-checks.json", content: JSON.stringify([{ path: "/", steps: [
           { fill: "input", value: "Row{{width}}" }, { click: "button" }, { text: "Saved Row{{width}}" }
@@ -66,8 +73,13 @@ return app`;
       const run = () => platform.orchestrator.enqueueRun({ trigger: "user-prompt", prompt: "Add a form" });
       const result = await run();
       assert.equal(result.ok, true, result.errorMessage);
-      assert.equal(calls.length, 2);
-      assert.match(calls[1], vm ? /wrong calculation/ : /homepage failed/);
+      assert.equal(calls.length, vm ? 2 : 3);
+      if (!vm) {
+        assert.match(calls[0], /unquoted \? placeholders/);
+        assert.match(calls[1], /app\.lua:13: Dynamic SQL concatenation at line 12/);
+        assert.match(calls[1], /app\.lua:14: Dynamic SQL concatenation at line 14/);
+      }
+      assert.match(calls.at(-1)!, vm ? /wrong calculation/ : /homepage failed/);
       assert.doesNotMatch(calls.join(""), /live_secret/);
       assert.equal(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='entries'").get()?.n, 0);
       assert.equal(existsSync(join(root, "app/checks/scratch")), false);

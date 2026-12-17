@@ -38,7 +38,11 @@ export class LuaGateBlockedError extends Error {
     message: string,
     readonly gate: LuaGateResult
   ) {
-    super(message);
+    const details = gate.blocks.slice(0, 6).map(({ file, line, message }) =>
+      `${file}${line ? ":" + line : ""}: ${message}`
+    );
+    if (gate.blocks.length > details.length) details.push(`… and ${gate.blocks.length - details.length} more`);
+    super(`${message} (${details.join("\n")})`);
     this.name = "LuaGateBlockedError";
   }
 }
@@ -281,11 +285,7 @@ export class TimeMachine {
     this.ensureRepoGitConfig();
     const gate = await validateAppDirectory(this.options.appRepoDir, { safeMode: opts.safeMode });
     if (!gate.passed) {
-      const first = gate.blocks[0];
-      throw new LuaGateBlockedError(
-        `Security & syntax gate blocked save (${first?.file ?? "app"}: ${first?.message ?? "validation failed"})`,
-        gate
-      );
+      throw new LuaGateBlockedError("Security & syntax gate blocked save", gate);
     }
 
     const tree = await this.stageTree();
@@ -401,11 +401,7 @@ export class TimeMachine {
 
       const gate = await validateAppDirectory(tmpDir, { safeMode });
       if (!gate.passed) {
-        const first = gate.blocks[0];
-        throw new LuaGateBlockedError(
-          `Cannot publish commit ${targetSha.slice(0, 7)}: ${first?.message ?? "gate failed"}`,
-          gate
-        );
+        throw new LuaGateBlockedError(`Cannot publish commit ${targetSha.slice(0, 7)}`, gate);
       }
 
       return await work(tmpDir);

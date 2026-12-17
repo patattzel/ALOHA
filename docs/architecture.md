@@ -101,7 +101,7 @@ Running AI-generated web code for non-programmers requires strict, automatic gua
    - Before any edited `.lua` or `.etlua` file is committed or served, a fast validation gate runs:
      - `luajit -bl` syntax verification (prevents broken saves from triggering 500s).
      - Strict rejection of precompiled LuaJIT bytecode (`\x1bLJ` header, protecting against LuaJIT bytecode sandbox escapes).
-     - Static policy checks in **Safe Mode** (default; developers may opt into *Power Mode*): blocks `ffi`, `os.execute`, `io.popen`, unescaped `<%- %>` output, and raw SQL string concatenation.
+     - Static policy checks in **Safe Mode** (default; developers may opt into *Power Mode*): blocks `ffi`, `os.execute`, `io.popen`, unescaped `<%- %>` output, and dynamic SQL concatenation in `db.query` and `db.select`. Fixed string literals can be joined with `..`. Pass values separately, e.g. `db.query("SELECT * FROM users WHERE name LIKE ?", "%" .. term .. "%")`. Use a fixed query per supported sort order. This token check cannot prove that arbitrary SQL construction is safe.
    - Safe Mode removes `ffi`, `os.execute`, and `io.popen` from the Lua runtime globals and exposes safe platform bridges instead.
 4. **SSRF-Safe Outbound Networking:**
    - Outbound HTTP requests from both the ALOHA app and agent CLIs route through an internal SSRF-filtering proxy (same numeric IPv4/IPv6 validation philosophy as Kernbox), blocking loopback, RFC1918, link-local/cloud metadata (`169.254.169.254`), IPv6 ULA, and Cloudron Docker subnets by default (with optional admin allowlist entries for e.g. a local Cloudron Ollama service).

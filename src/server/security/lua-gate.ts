@@ -477,13 +477,48 @@ const DANGEROUS_PACKAGE_MEMBERS = new Set([
   "cpath"
 ]);
 
+// Only a closed expression made entirely of string literals, grouping and ..
+// can be folded safely. In particular, a call on a literal is still dynamic.
+function literalSql(tokens: LuaToken[], start: number, end: number): boolean {
+  let depth = 0;
+  let expectString = true;
+  for (let i = start; i < end; i++) {
+    const t = tokens[i];
+    if (expectString && t.type === "string") expectString = false;
+    else if (t.type !== "punct") return false;
+    else if (expectString && t.value === "(") depth++;
+    else if (!expectString && t.value === ")" && depth > 0) depth--;
+    else if (!expectString && t.value === "..") expectString = true;
+    else return false;
+  }
+  return !expectString && depth === 0;
+}
+
+function dynamicSqlLine(
+  tokens: LuaToken[], start: number, end: number, concatVars: Map<string, number>
+): number | undefined {
+  for (let i = start; i < end; i++) {
+    const t = tokens[i];
+    if (t.type === "punct" && t.value === "..") {
+      return literalSql(tokens, start, end) ? undefined : t.line;
+    }
+  }
+  // Preserve the source of a concatenated query across aliases and grouping.
+  while (end - start >= 3 && tokens[start].type === "punct" && tokens[start].value === "(" &&
+         tokens[end - 1].type === "punct" && tokens[end - 1].value === ")") {
+    start++;
+    end--;
+  }
+  return end - start === 1 && tokens[start].type === "ident" ? concatVars.get(tokens[start].value) : undefined;
+}
+
 function checkLuaTokensSafeMode(
   tokens: LuaToken[],
   relPath: string,
   mapLine?: (luaLine: number) => number
 ): LuaGateIssue[] {
   const issues: LuaGateIssue[] = [];
-  const concatVars = new Set<string>();
+  const concatVars = new Map<string, number>();
   const resolveLine = (l: number) => (mapLine ? mapLine(l) : l);
 
   for (let i = 0; i < tokens.length; i++) {
@@ -501,7 +536,6 @@ function checkLuaTokensSafeMode(
       const exprStart = i + 2;
       let j = exprStart;
       let depth = 0;
-      let hasConcat = false;
       while (j < tokens.length) {
         const t = tokens[j];
         if (t.type === "punct" && (t.value === "(" || t.value === "{" || t.value === "[")) {
@@ -512,8 +546,6 @@ function checkLuaTokensSafeMode(
         ) {
           if (depth === 0) break;
           depth--;
-        } else if (t.type === "punct" && t.value === "..") {
-          hasConcat = true;
         } else if (
           depth === 0 &&
           j > exprStart &&
@@ -542,9 +574,12 @@ function checkLuaTokensSafeMode(
         }
         j++;
       }
-      if (hasConcat) {
-        concatVars.add(tok.value);
-      } else {
+      const concatLine = dynamicSqlLine(tokens, exprStart, j, concatVars);
+      if (concatLine !== undefined) {
+        concatVars.set(tok.value, concatLine);
+      } else if (prev?.type === "ident" && prev.value === "local") {
+        // A reassignment may only run on one branch. Keep the earlier risk
+        // until a fresh local binding, even if this assignment is constant.
         concatVars.delete(tok.value);
       }
     }
@@ -739,11 +774,8 @@ function checkLuaTokensSafeMode(
         let pDepth = 1;
         let bDepth = 0;
         let kDepth = 0;
-        let hasSqlConcat = false;
-        let firstArgTokenCount = 0;
-        let singleFirstArgIdent: string | null = null;
-
-        for (let j = openIdx + 1; j < tokens.length; j++) {
+        let j = openIdx + 1;
+        for (; j < tokens.length; j++) {
           const t = tokens[j];
           if (t.type === "punct") {
             if (t.value === "(") pDepth++;
@@ -756,26 +788,19 @@ function checkLuaTokensSafeMode(
             else if (t.value === "]") kDepth = Math.max(0, kDepth - 1);
             else if (t.value === "," && pDepth === 1 && bDepth === 0 && kDepth === 0) {
               break; // Only inspect the SQL query template argument (1st arg)
-            } else if (t.value === "..") {
-              hasSqlConcat = true;
-              break;
             }
-          }
-          firstArgTokenCount++;
-          if (firstArgTokenCount === 1 && t.type === "ident") {
-            singleFirstArgIdent = t.value;
-          } else {
-            singleFirstArgIdent = null;
           }
         }
 
-        if (hasSqlConcat || (singleFirstArgIdent !== null && concatVars.has(singleFirstArgIdent))) {
+        const concatLine = dynamicSqlLine(tokens, openIdx + 1, j, concatVars);
+        if (concatLine !== undefined) {
+          const example = dbMethod === "query" ? "SELECT * FROM users WHERE id = ?" : "* FROM users WHERE id = ?";
           issues.push({
             severity: "block",
             code: "RAW_SQL_CONCAT",
             file: relPath,
             line: resolveLine(tok.line),
-            message: `Raw SQL string concatenation in db.${dbMethod}() is blocked in Safe Mode; use parameterized "?" placeholders instead`
+            message: `Dynamic SQL concatenation at line ${resolveLine(concatLine)} is blocked in Safe Mode. Pass values separately, e.g. db.${dbMethod}("${example}", id).`
           });
         }
       }

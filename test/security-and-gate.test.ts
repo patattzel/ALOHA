@@ -184,6 +184,33 @@ test("LuaGate passes valid code rapidly and blocks bytecode, syntax errors, and 
   }
 });
 
+test("Safe Mode distinguishes fixed SQL and bound LIKE patterns from dynamic SQL", async () => {
+  const check = (source: string) => validateSingleFileContent("app.lua", source, { safeMode: true });
+  for (const source of [
+    'db.query("SELECT * " .. "FROM users WHERE id = ?", id)',
+    'local sql = ([[SELECT * ]] .. ([=[FROM users ]=] .. "WHERE name LIKE ?"))\nreturn db.query(sql, "%" .. term .. "%")',
+    'db.select("* FROM users " .. -- comment\n "WHERE name LIKE ?", "%" .. term .. "%")',
+    'db.query("SELECT ? AS name", prefix .. name)',
+    'db.query("SELECT 1" .. " AS n")\ndb.query("SELECT 2")'
+  ]) {
+    assert.deepEqual((await check(source)).blocks, [], source);
+  }
+  for (const source of [
+    'db.query("SELECT * " .. "FROM users WHERE id = " .. id)',
+    'db.query("SELECT * FROM " .. ("users_%s"):format(name))',
+    'db.query(("SELECT " .. " %s"):format(name))',
+    'db["select"]([[* FROM users WHERE name = ]] .. self.params.name)',
+    'local sql = "SELECT " .. name\nlocal alias = (sql)\ndb.query((alias), id)',
+    'local sql = "SELECT " .. name\nreturn db.query(sql)',
+    'local sql = "SELECT * FROM users"\nsql = sql .. filter\nreturn db.query(sql)',
+    'local sql = "SELECT " .. name\nif sorted then sql = "SELECT " .. "name FROM users" end\nreturn db.query(sql)'
+  ]) {
+    const { blocks } = await check(source);
+    assert.deepEqual(blocks.map(b => b.code), ["RAW_SQL_CONCAT"], source);
+    assert.match(blocks[0].message, /WHERE id = \?/);
+  }
+});
+
 test("LlmProxyServer injects Vault credentials for ephemeral tokens and enforces budget cap", async () => {
   const dir = mkdtempSync(join(tmpdir(), "aloha-proxy-"));
   let observedAuthHeader: string | undefined;
