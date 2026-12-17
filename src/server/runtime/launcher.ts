@@ -1,3 +1,4 @@
+import { terminalJobsRunning } from "./terminal-activity.js";
 import net from "node:net";
 import { mkdirSync } from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
@@ -65,6 +66,7 @@ export interface RuntimeOneShotResult {
 export interface RuntimeBackend {
   readonly kind: "native-isolated" | "local-direct";
   ping(): Promise<boolean>;
+  terminalBusy(): Promise<boolean>;
   startService(spec: RuntimeServiceSpec): Promise<{ pid: number }>;
   stopService(id: RuntimeServiceSpec["id"]): Promise<void>;
   signalService(id: RuntimeServiceSpec["id"], signal: "HUP" | "TERM" | "QUIT"): Promise<void>;
@@ -81,6 +83,7 @@ export interface RuntimeBackend {
 interface LauncherRpcResponse {
   ok: boolean;
   pong?: boolean;
+  busy?: boolean;
   pid?: number | null;
   running?: boolean;
   exitCode?: number;
@@ -188,6 +191,10 @@ export class SocketLauncherBackend implements RuntimeBackend {
       assistantText: res.assistantText ?? "",
       rawLog: res.rawLog ?? ""
     };
+  }
+
+  async terminalBusy() {
+    return (await this.request({ op: "terminal_busy" }, 5000)).busy !== false;
   }
 
   async openTerminal(spec: RuntimeTerminalSpec, handlers: TerminalSessionHandlers): Promise<TerminalHandle> {
@@ -446,6 +453,8 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
 
   private readonly terminals = new Set<ChildProcessWithoutNullStreams>();
 
+  async terminalBusy() { return terminalJobsRunning(this.terminals); }
+
   async openTerminal(spec: RuntimeTerminalSpec, handlers: TerminalSessionHandlers): Promise<TerminalHandle> {
     const cols = Math.min(240, Math.max(40, Number(spec.cols) || 100));
     const rows = Math.min(80, Math.max(12, Number(spec.rows) || 28));
@@ -458,7 +467,7 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
         TERM: "xterm-256color",
         SSH_TTY: "/dev/pts/0",
         ...spec.env,
-        PATH: dirname(process.execPath) + ":" + (spec.env.PATH || process.env.PATH || "/usr/local/bin:/usr/bin:/bin")
+        PATH: (spec.env.PATH || process.env.PATH || "/usr/local/bin:/usr/bin:/bin") + ":" + dirname(process.execPath)
       },
       stdio: ["pipe", "pipe", "pipe"]
     });

@@ -246,3 +246,16 @@ export interface StudioBootstrapPayload {
   previewToken: string;
   liveUrl: string;
 }
+
+export type CliId = CliToolStatus["id"];
+export interface ManagedCli extends CliToolStatus {
+  latest?: string;
+  checked?: string;
+  automatic: boolean;
+  pinned?: string;
+  available: string[];
+  previous?: string;
+  notice?: string;
+  history: { at: string; message: string }[];
+}
+export type CliAction = "check" | "install" | "update" | "rollback" | "select" | "auto" | "pin" | "unpin";

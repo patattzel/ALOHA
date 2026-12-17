@@ -1,3 +1,4 @@
+import { CliManager } from "./agents/cli-manager.js";
 import { STUDIO_VERSION } from "./version.js";
 import crypto from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -25,7 +26,6 @@ import {
   accountStatus,
   requireAiAccount,
   checkAgyAuthStatus,
-  installCliTool,
   listCliToolStatuses,
   logoutAgy,
   resolveCliBinary
@@ -152,8 +152,15 @@ export class StudioServer {
   private readonly persistentTerminals = new Map<string, PersistentTerminalSession>();
   private readonly agyLoginSessions = new Map<string, AgyLoginSession>();
   private boundPort = 0;
+  private readonly cliManager: CliManager;
 
   constructor(private readonly options: StudioServerOptions) {
+    this.cliManager = new CliManager({
+      tools: options.toolsDir, runtime: options.runtimeBackend,
+      cwd: resolve(options.timeMachine.options.appRepoDir, ".."),
+      busy: () => options.orchestrator.isBusy() || this.wsTerminals.size > 0 ||
+        Array.from(this.agyLoginSessions.values()).some(session => !session.done)
+    });
     this.app.disable("x-powered-by");
     this.app.use((req, res, next) => {
       const p = req.path || "/";
@@ -1200,6 +1207,17 @@ export class StudioServer {
       }
     });
 
+    this.app.post("/api/cli/manage", async (req, res) => {
+      try {
+        const { id, action, value } = req.body ?? {};
+        if (action === "list") await this.cliManager.inspect();
+        else await this.cliManager.act(id, action, value);
+        res.json({ tools: this.cliManager.list() });
+      } catch (error) {
+        res.status(400).json({ error: error instanceof Error ? error.message : "CLI operation failed." });
+      }
+    });
+
     this.app.post("/api/cli/install", async (req, res) => {
       try {
         const toolId = String(req.body?.toolId ?? req.body?.id ?? "");
@@ -1213,8 +1231,9 @@ export class StudioServer {
           res.status(400).json({ error: `Unsupported CLI installer target: ${toolId}` });
           return;
         }
-        const tool = await installCliTool(toolId, this.options.toolsDir);
+        await this.cliManager.act(toolId, "install");
         const cliTools = listCliToolStatuses(this.options.toolsDir);
+        const tool = cliTools.find(t => t.id === toolId)!;
         res.json({ ok: true, tool, cliTools, message: `Installed ${tool.name} into studio tools.` });
       } catch (err) {
         res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
@@ -1704,6 +1723,7 @@ export class StudioServer {
     const host = this.options.host ?? "0.0.0.0";
     const port = this.options.port ?? 3000;
 
+    this.cliManager.start();
     this.server = http.createServer(this.app);
     this.wss = new WebSocketServer({ noServer: true });
 
@@ -2067,6 +2087,7 @@ export class StudioServer {
   }
 
   async stop(): Promise<void> {
+    this.cliManager.stop();
     for (const sess of this.persistentTerminals.values()) {
       sess.handle.close();
     }

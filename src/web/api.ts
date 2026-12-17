@@ -8,6 +8,9 @@ import type {
   ChatMessageRecord,
   CheckpointSummary,
   CliToolStatus,
+  ManagedCli,
+  CliAction,
+  CliId,
   ErrorEventRecord,
   HealthStatus,
   LuaGateResult,
@@ -624,6 +627,12 @@ export const studioApi = {
 
   async signOutAccount(id: import("../shared/ai-accounts.js").AiAccount): Promise<{ ok: boolean }> {
     return requestJson("/api/cli/account/logout", { method: "POST", body: JSON.stringify({ id }) });
+  },
+
+  async manageCli(action: CliAction | "list", id?: CliId, value?: boolean | string) {
+    return requestJson<{ tools: ManagedCli[] }>("/api/cli/manage", {
+      method: "POST", body: JSON.stringify({ id, action, value })
+    });
   },
 
   async installCliTool(id: Exclude<AgentAdapterId, "acp" | "direct-llm" | "custom">): Promise<CliInstallResponse> {

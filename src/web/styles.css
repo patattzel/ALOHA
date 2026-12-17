@@ -2936,3 +2936,51 @@ a:hover {
   .version-actions { width: 100%; }
   .version-actions button, .live-control button { flex: 1 0 auto; }
 }
+
+.workbench-xterm-wrap .xterm, #cli-terminal-screen .xterm {
+  touch-action: pan-x pinch-zoom;
+  overscroll-behavior: contain;
+}
+.terminal-reader {
+  margin: auto; box-sizing: border-box; width: min(740px, 96vw); height: min(760px, 92dvh);
+  border: 1px solid var(--border); border-radius: 14px; padding: 12px;
+  color: var(--ink); background: var(--bg);
+}
+.terminal-reader[open] { display: flex; flex-direction: column; gap: 10px; }
+.terminal-reader::backdrop { background: rgb(0 0 0 / 55%); }
+.terminal-reader > div { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; }
+.terminal-reader p { margin: 0; font-size: 13px; color: var(--ink-muted); }
+.terminal-reader pre {
+  margin: 0; flex: 1; min-height: 0; padding: 12px; border-radius: 8px;
+  background: #151412; color: #ece8e0; font: 14px/1.55 ui-monospace, monospace;
+  overflow: auto; overscroll-behavior: contain; white-space: pre-wrap; overflow-wrap: anywhere;
+  -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; touch-action: auto;
+}
+@media (max-width: 520px) {
+  .workbench-tabs .wb-icon-btn { padding-inline: 5px; }
+  .is-terminal .modal-head { flex-wrap: wrap; gap: 4px; padding: 6px; }
+  .is-terminal .modal-head .card-desc { display: none; }
+  .is-terminal .modal-title { flex-wrap: wrap; font-size: 14px; }
+  .is-terminal .terminal-screen { min-height: 100px; }
+  .is-terminal .terminal-input-bar { padding: 6px; }
+  .is-terminal .terminal-input-bar input { min-width: 0; }
+  .is-terminal .terminal-input-bar button { flex-shrink: 0; }
+  .terminal-reader .btn { padding-inline: 9px; }
+}
+
+.cli-manager { min-width: 0; overflow-wrap: anywhere; }
+.cli-manager summary { cursor: pointer; padding: 10px 0; }
+.cli-manager > summary { display: list-item; }
+.cli-manager output { display: block; color: var(--accent); margin-block: 8px; }
+.cli-manager [data-tools] > details { border-top: 1px solid var(--border); padding-block: 4px; }
+.cli-manager summary span { font-variant-numeric: tabular-nums; color: var(--ink-muted); font-size: 12px; }
+.cli-manager [inert] { opacity: .65; }
+.cli-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-block: 10px; }
+.cli-actions .input { flex: 1 1 150px; min-width: 0; }
+.cli-manager .check-row { min-height: 44px; }
+
+@media (max-height: 520px) {
+  .modal-dialog.is-terminal { overflow-y: auto; overscroll-behavior: contain; }
+  .is-terminal .terminal-screen { min-height: 120px; }
+  .is-terminal .terminal-keys-bar, .is-terminal .terminal-input-bar { flex-shrink: 0; }
+}

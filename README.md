@@ -30,6 +30,18 @@ The provider's plan, usage limits and any enabled overage charges apply. ALOHA�
 
 The CLI stores its session in the site's agent home, outside the app repository. Anyone with Studio terminal access can use that session. Only connect accounts on trusted installations and protect Cloudron backups. The AI profile export does not include CLI session files.
 
+## Manage CLI versions
+
+Open **Site & Access → CLI Manager**. Expand Antigravity (agy), Claude Code, Codex, Gemini or OpenCode. **Check** reads the latest stable version from the vendor. **Update** tests and switches to a newer version. Studio checks installed tools daily. Installation of updates is opt-in per tool. Keep the Studio process running for scheduled checks. An open, idle bash prompt is fine. Finish active commands and sign-in sessions before a manual update. Deferred automatic updates retry on a later scheduler tick.
+
+**Pin version** pauses Studio updates. **Roll back** returns to the previous available executable and pins it. For npm tools, **Use & pin** accepts an exact stable version such as `1.2.3`. For agy, pick a previously saved version. Unpin before switching again. Studio retains up to three builds per tool and 25 history events. Older system executables remain available only while present in the image. A tool previously installed by hand in the agent home may need a first **Install** through Studio.
+
+Studio stages each package separately. It checks the vendor SHA-512 digest for agy and uses npm registry integrity checks with lifecycle scripts disabled for npm packages. The agent runs version and help checks before activation. A failed startup check keeps or restores the previous executable. These checks cannot guarantee provider sign-in, model support or compatibility with every workflow. Account files remain in the agent home. No production app release or restart is needed to change a managed CLI. Use a fresh terminal command after switching versions.
+
+## Scroll and copy terminal output on a phone
+
+Swipe vertically inside the workspace or login terminal. Full-screen tools handle wheel events themselves. Tap **Copy** to freeze the currently buffered text. Long-press to select a passage, then tap **Copy selection**, or use **Copy all**. **Done** returns to the running session. The reader contains only text held in the current terminal buffer. Sign-in links and codes can be sensitive. If the browser denies clipboard access, use the system Copy command on the selected text.
+
 ## Check an existing site before publication
 
 Choose **History → Hold live version** before making large edits. Run **Site & Access → Test and repair with AI**. In History, **Publish & hold** checks a saved version and switches live code while keeping your draft and current database. **Release hold** resumes normal publication for future changes. [Read about holds and data compatibility](docs/aloha-review.md#hold-a-live-version).
@@ -57,10 +69,12 @@ Prerequisites: Node.js 22+ (24 LTS in Docker/CI), OpenResty + LuaJIT + LuaRocks 
 npm ci
 node node_modules/playwright-core/cli.js install --with-deps firefox
 npm run typecheck
-npm test
 npm run build
+npm test
 npm run cloudron:verify
 ```
+
+For the additional iPhone-profile test, install Playwright WebKit and run `ALOHA_TEST_WEBKIT=1 node --import tsx --test test/terminal-touch.test.ts` after building.
 
 Start locally (dev mode with local sign-in):
 

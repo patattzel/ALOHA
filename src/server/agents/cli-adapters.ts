@@ -1,12 +1,8 @@
-import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { promisify } from "node:util";
 import { AI_ACCOUNTS, type AiAccount } from "../../shared/ai-accounts.js";
 import type { AgentAdapterId, CliToolStatus } from "../../shared/types.js";
 import type { RuntimeBackend } from "../runtime/launcher.js";
-
-const execFileAsync = promisify(execFile);
 
 export interface CliToolDefinition {
   id: Exclude<AgentAdapterId, "acp" | "direct-llm" | "custom">;
@@ -76,17 +72,17 @@ export function resolveCliBinary(
   const def = CLI_DEFINITIONS.find((d) => d.id === id);
   if (!def) return { path: null, source: "missing" };
 
+  const localCandidate = join(toolsDir, "bin", def.binaryName);
+  if (existsSync(localCandidate)) {
+    return { path: localCandidate, source: "studio-tools" };
+  }
+
   const agentHome = process.env.ALOHA_AGENT_HOME;
   if (agentHome) {
     const agentBin = join(agentHome, ".local", "bin", def.binaryName);
     if (existsSync(agentBin)) {
       return { path: agentBin, source: "studio-tools" };
     }
-  }
-
-  const localCandidate = join(toolsDir, "bin", def.binaryName);
-  if (existsSync(localCandidate)) {
-    return { path: localCandidate, source: "studio-tools" };
   }
 
   const sysCandidate = checkBinaryOnSystem(def.binaryName);
@@ -202,95 +198,6 @@ export async function logoutAgy(
     timeoutMs: 15_000
   });
   return { ok: res.exitCode === 0, output: (res.stdout + "\n" + res.stderr).trim() };
-}
-
-export async function installCliTool(
-  id: Exclude<AgentAdapterId, "acp" | "direct-llm" | "custom">,
-  toolsDir: string
-): Promise<CliToolStatus> {
-  const def = CLI_DEFINITIONS.find((d) => d.id === id);
-  if (!def) {
-    throw new Error(`Unknown CLI tool: ${id}`);
-  }
-  mkdirSync(toolsDir, { recursive: true, mode: 0o755 });
-  const binDir = join(toolsDir, "bin");
-  mkdirSync(binDir, { recursive: true, mode: 0o755 });
-
-  if (def.installMethod === "agy-script") {
-    const targetBin = join(binDir, "agy");
-    if (existsSync(targetBin)) {
-      rmSync(targetBin, { force: true });
-    }
-    const resp = await fetch("https://antigravity.google/cli/install.sh", {
-      redirect: "follow",
-      signal: AbortSignal.timeout(30_000)
-    });
-    if (!resp.ok) {
-      throw new Error(`Failed to download Antigravity CLI installer (HTTP ${resp.status})`);
-    }
-    const scriptBody = await resp.text();
-    const tmpScript = join("/tmp", `aloha-agy-install-${Date.now()}.sh`);
-    writeFileSync(tmpScript, scriptBody, { encoding: "utf8", mode: 0o700 });
-    try {
-      await execFileAsync("bash", [tmpScript, "--dir", binDir], {
-        timeout: 180_000,
-        env: {
-          PATH: process.env.PATH || "/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin",
-          HOME: "/tmp",
-          TMPDIR: "/tmp"
-        }
-      });
-    } finally {
-      rmSync(tmpScript, { force: true });
-    }
-    if (existsSync(targetBin)) {
-      chmodSync(targetBin, 0o755);
-    }
-  } else {
-    if (!def.npmPackage) {
-      throw new Error(`CLI tool ${id} is missing npmPackage definition`);
-    }
-    await execFileAsync(
-      "/bin/sh",
-      // Cloudron starts Studio with umask 0007. CLI files need to be readable by the separate agent UID.
-      ["-c", 'umask 022 && exec npm "$@"', "npm", "install", "--ignore-scripts", "--prefix", toolsDir, "--no-audit", "--no-fund", def.npmPackage],
-      {
-        timeout: 180_000,
-        env: {
-          PATH: process.env.PATH || "/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin",
-          HOME: "/tmp",
-          TMPDIR: "/tmp",
-          NPM_CONFIG_CACHE: "/tmp/.npm",
-          // Limit deployment proxy settings to the installer. Do not pass them to agent sessions.
-          HTTPS_PROXY: process.env.HTTPS_PROXY ?? process.env.https_proxy,
-          HTTP_PROXY: process.env.HTTP_PROXY ?? process.env.http_proxy,
-          NO_PROXY: process.env.NO_PROXY ?? process.env.no_proxy,
-          NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS
-        }
-      }
-    );
-    // Claude's npm shim requires postinstall. Use its platform package directly and keep scripts disabled.
-    const nativeClaude = join(toolsDir, "node_modules", "@anthropic-ai", "claude-code-linux-" + process.arch, "claude");
-    const nmBin = id === "claude-code" && process.platform === "linux" && existsSync(nativeClaude)
-      ? nativeClaude : join(toolsDir, "node_modules", ".bin", def.binaryName);
-    const targetBin = join(binDir, def.binaryName);
-    if (!existsSync(nmBin)) throw Error("CLI installation did not produce an executable");
-    const previous = lstatSync(targetBin, { throwIfNoEntry: false });
-    if (previous?.isSymbolicLink() && readlinkSync(targetBin) !== nmBin) rmSync(targetBin);
-    if (!existsSync(targetBin)) symlinkSync(nmBin, targetBin);
-  }
-
-  const resolved = resolveCliBinary(id, toolsDir);
-  return {
-    id: def.id,
-    name: def.name,
-    installed: resolved.path !== null,
-    path: resolved.path,
-    source: resolved.source,
-    supportsSubscriptionLogin: def.supportsSubscriptionLogin,
-    installMethod: def.installMethod,
-    authStatus: "unknown"
-  };
 }
 
 export function buildCliInvocation(opts: {

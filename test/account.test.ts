@@ -18,6 +18,7 @@ function setup() {
   writeFileSync(codex, `#!/bin/sh
 set -eu
 if env | grep -Eq '^(ANTHROPIC|OPENAI|GEMINI|GOOGLE_GEMINI|CODEX|ALOHA_KERNBOX)_'; then exit 81; fi
+if [ "$1" = "--version" ]; then echo "codex-cli 1.0.1"; exit 0; fi
 if [ "$1" = "logout" ]; then
   echo 'Not logged in' > "$HOME/login"
   exit 0
@@ -129,7 +130,7 @@ test("Studio account login returns to setup and persists the selected connection
   const platform = await createAlohaPlatform({ dataDir: root, runDir: join(root, "run"), devAuth: true, studioPort: 0, livePort: 0 });
   const browser = await firefox.launch();
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({ viewport: { width: 375, height: 812 }, hasTouch: true });
     page.setDefaultTimeout(12000);
     const login = await page.request.post(platform.studioUrl + "/auth/dev-login", { data: { username: "owner" } });
     assert.equal(login.status(), 200);
@@ -138,6 +139,9 @@ test("Studio account login returns to setup and persists the selected connection
     assert.equal(await page.locator("#ob-api-key").count(), 0);
     await page.click("[data-account-login]");
     await page.waitForSelector('#cli-terminal-url-slot a[href*="example.invalid/device"]');
+    await page.tap("#btn-term-copy");
+    await page.waitForFunction(() => document.querySelector(".terminal-reader pre")?.textContent?.includes("example.invalid/device"));
+    await page.tap(".terminal-reader [data-done]");
     await page.fill("#cli-terminal-input", "fixture");
     await page.press("#cli-terminal-input", "Enter");
     await page.waitForFunction(() => document.getElementById("cli-terminal-status")?.textContent === "Stopped");
@@ -146,6 +150,13 @@ test("Studio account login returns to setup and persists the selected connection
     assert.equal(readFileSync(join(home, "login"), "utf8").trim(), "Logged in using ChatGPT");
     await page.click("#ob-skip-btn");
     await page.click('[data-nav-tab="settings"]');
+    await page.tap("#cli-manager > summary");
+    const tool = page.locator('#cli-manager details[data-id="codex"]');
+    await tool.locator("summary").first().tap();
+    assert.match(await tool.innerText(), /1.0.1/);
+    await tool.getByRole("button", {name:"Pin version"}).tap();
+    await tool.getByRole("button", {name:"Unpin"}).waitFor();
+    assert.equal(await page.locator(".scroll-page").evaluate(el => el.scrollWidth - el.clientWidth), 0);
     await page.selectOption("#ai-account", "codex");
     await page.click("#save-ai-account");
     await page.waitForFunction(() => document.body.innerText.includes("Currently using ChatGPT via Codex"));

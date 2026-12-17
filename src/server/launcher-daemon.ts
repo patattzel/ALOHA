@@ -1,3 +1,4 @@
+import { terminalJobsRunning } from "./runtime/terminal-activity.js";
 import net from "node:net";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { chmodSync, chownSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -211,10 +212,13 @@ export class LauncherDaemon {
       allowed.XDG_CONFIG_HOME = `${home}/.config`;
       allowed.XDG_DATA_HOME = `${home}/.local/share`;
       allowed.XDG_CACHE_HOME = "/tmp/aloha-agent-cache";
+      // Keep edition selection under Studio control for supported package CLIs.
+      allowed.DISABLE_AUTOUPDATER = "1";
+      allowed.OPENCODE_DISABLE_AUTOUPDATE = "1";
       allowed.NPM_CONFIG_PREFIX = `${home}/.local`;
       allowed.NPM_CONFIG_CACHE = "/tmp/aloha-agent-cache/npm";
       allowed.TERM = allowed.TERM || "xterm-256color";
-      allowed.PATH = `${home}/.local/bin:${resolve(this.options.toolsRoot)}/bin:/usr/local/node-24/bin:/usr/local/openresty/bin:/usr/local/bin:/usr/bin:/bin`;
+      allowed.PATH = `${resolve(this.options.toolsRoot)}/bin:${home}/.local/bin:/usr/local/node-24/bin:/usr/local/openresty/bin:/usr/local/bin:/usr/bin:/bin`;
     } else {
       allowed.HOME = this.options.allowedAppRoot;
       allowed.PATH = `${resolve(this.options.toolsRoot)}/bin:/usr/local/node-24/bin:/usr/local/openresty/bin:/usr/local/bin:/usr/bin:/bin`;
@@ -459,6 +463,7 @@ export class LauncherDaemon {
 
   private async handleMessage(msg: Record<string, unknown>): Promise<Record<string, unknown>> {
     const op = msg.op;
+    if (op === "terminal_busy") return { ok: true, busy: terminalJobsRunning(this.terminals) };
     if (op === "ping") {
       return { ok: true, pong: true };
     }

@@ -1,3 +1,5 @@
+import { mountCliManager } from "./cli-manager.js";
+import type { CliId } from "../shared/types.js";
 import { AI_ACCOUNTS, isAiAccount, type AiAccount } from "../shared/ai-accounts.js";
 import {
   ApiError,
@@ -11,6 +13,7 @@ import {
   type TerminalSessionSummary
 } from "./api.js";
 import { Terminal as XTerm } from "@xterm/xterm";
+import { enableTerminalTouch, showTerminalText } from "./terminal-touch.js";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 import { icon, type IconName } from "./icons.js";
@@ -925,6 +928,7 @@ function mountWorkbenchTerminal(): void {
   const fitAddon = new FitAddon();
   term.loadAddon(fitAddon);
   term.open(container);
+  enableTerminalTouch(term, container);
   try {
     fitAddon.fit();
   } catch {
@@ -1600,38 +1604,32 @@ function renderMainBody(): void {
 
 // ==================== TAB 1: WORKSPACE (KERNBOX TERMINAL + LIVE PREVIEW) ====================
 
-const WORKBENCH_CLI_LAUNCHERS: Array<{ id: string; label: string; title: string; cmd: string }> = [
-  {
-    id: "agy",
-    label: "agy",
-    title: "Launch Google Antigravity CLI (auto-installs & auto-approves edits inside sandbox)",
-    cmd: 'command -v agy >/dev/null 2>&1 || curl -fsSL https://antigravity.google/cli/install.sh | bash; agy --dangerously-skip-permissions\n'
-  },
-  {
-    id: "claude",
-    label: "claude",
-    title: "Launch Claude Code CLI (auto-installs if missing, autonomous sandbox mode)",
-    cmd: 'command -v claude >/dev/null 2>&1 || npm install -g @anthropic-ai/claude-code; claude --dangerously-skip-permissions\n'
-  },
-  {
-    id: "codex",
-    label: "codex",
-    title: "Launch OpenAI Codex CLI (auto-installs if missing, full-auto mode)",
-    cmd: 'command -v codex >/dev/null 2>&1 || npm install -g @openai/codex; codex --full-auto\n'
-  },
-  {
-    id: "gemini",
-    label: "gemini",
-    title: "Launch Google Gemini CLI (auto-installs if missing, yolo sandbox mode)",
-    cmd: 'command -v gemini >/dev/null 2>&1 || npm install -g @google/gemini-cli; gemini --yolo\n'
-  },
-  {
-    id: "opencode",
-    label: "opencode",
-    title: "Launch OpenCode CLI (auto-installs if missing)",
-    cmd: 'command -v opencode >/dev/null 2>&1 || npm install -g opencode-ai; opencode\n'
-  }
+const WORKBENCH_CLI_LAUNCHERS: { id: string; tool: CliId; label: string; title: string; cmd: string }[] = [
+  { id: "agy", tool: "antigravity", label: "agy", title: "Launch Antigravity", cmd: "agy --dangerously-skip-permissions" },
+  { id: "claude", tool: "claude-code", label: "claude", title: "Launch Claude Code", cmd: "claude --dangerously-skip-permissions" },
+  { id: "codex", tool: "codex", label: "codex", title: "Launch Codex", cmd: "codex --sandbox workspace-write --ask-for-approval on-request" },
+  { id: "gemini", tool: "gemini", label: "gemini", title: "Launch Gemini", cmd: "gemini --yolo" },
+  { id: "opencode", tool: "opencode", label: "opencode", title: "Launch OpenCode", cmd: "opencode" }
 ];
+
+async function launchWorkbenchCli(cli: typeof WORKBENCH_CLI_LAUNCHERS[number]) {
+  const session = state.wbActiveSessionId;
+  const b = state.bootstrap;
+  if (!b) return;
+  try {
+    if (!b.cliTools.some(t => t.id === cli.tool && t.installed)) {
+      addToast("Installing " + cli.label + "…", "info");
+      const result = await studioApi.installCliTool(cli.tool);
+      if (result.cliTools) b.cliTools = result.cliTools;
+      if (state.wbActiveSessionId !== session || state.activeTab !== "design") return;
+    }
+    // Existing bash sessions may still have the previous executable cached.
+    sendWorkbenchInput("hash -r && " + cli.cmd + "\n");
+    wbXterm?.focus();
+  } catch (err) {
+    addToast(err instanceof Error ? err.message : "Installation failed.", "danger");
+  }
+}
 
 function renderWorkbenchTabs(): void {
   const slot = document.getElementById("wb-tabs-slot");
@@ -1662,6 +1660,7 @@ function renderWorkbenchTabs(): void {
       <button id="btn-wb-new-tab" aria-label="New shell" type="button" class="wb-icon-btn" title="New background shell tab">+</button>
     </div>
     <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+      <button type="button" class="wb-icon-btn" id="btn-wb-copy" title="Read and copy terminal output">Copy</button>
       <button id="btn-wb-skills" type="button" class="wb-icon-btn ${state.skillsDrawerOpen ? "is-active" : ""}" title="Manage AGENTS.md & .agents/skills">
         ${icon("sparkles", 12)}
         <span>Skills</span>
@@ -1702,6 +1701,7 @@ function renderWorkbenchTabs(): void {
     attachWorkbenchSession(newId, `Shell ${nextNum}`);
   });
 
+  document.getElementById("btn-wb-copy")?.addEventListener("click", () => wbXterm && showTerminalText(wbXterm));
   document.getElementById("btn-wb-skills")?.addEventListener("click", () => {
     openSideDrawer(state.skillsDrawerOpen ? null : "skills");
   });
@@ -1793,8 +1793,7 @@ function renderDesignTab(main: HTMLElement): void {
       btn.addEventListener("click", () => {
         const cli = WORKBENCH_CLI_LAUNCHERS.find((c) => c.id === btn.dataset.wbLaunch);
         if (!cli) return;
-        sendWorkbenchInput(cli.cmd);
-        wbXterm?.focus();
+        void launchWorkbenchCli(cli);
       });
     });
 
@@ -2859,7 +2858,7 @@ function renderGuideDrawer(root: HTMLElement): void {
     openSideDrawer(null);
     switchPrimaryTab("design");
     const agy = WORKBENCH_CLI_LAUNCHERS[0];
-    if (agy) sendWorkbenchInput(agy.cmd);
+    if (agy) void launchWorkbenchCli(agy);
     wbXterm?.focus();
   });
 }
@@ -4116,6 +4115,12 @@ function renderShareAiTab(main: HTMLElement): void {
           <div><button class="btn btn-primary" id="save-ai-account" type="button" ${!selected && !current ? "disabled" : ""}>${selected ? "Use account" : "Use configured adapter"}</button></div>
         </section>
 
+        <details class="card card-pad cli-manager" id="cli-manager">
+          <summary class="card-title">CLI Manager</summary>
+          <p class="card-desc">Studio checks installed tools daily. Auto-update is optional for each tool. A pin pauses updates. Switching or rolling back to a specific version pins it. Finish active commands before updating.</p>
+          <output role="status"></output>
+          <div data-tools></div>
+        </details>
         <!-- 1. Site Access & Publishing -->
         <section class="card card-pad" style="display:flex;flex-direction:column;gap:16px;">
           <div>
@@ -4293,6 +4298,7 @@ function renderShareAiTab(main: HTMLElement): void {
     </div>
   `;
 
+  mountCliManager(main.querySelector<HTMLDetailsElement>("#cli-manager")!, tools => { b.cliTools = tools; });
   main.querySelector("#ai-account")?.addEventListener("change", event => {
     const id = (event.target as HTMLSelectElement).value;
     pendingAccount = isAiAccount(id) ? id : null;
@@ -5623,6 +5629,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
         <div id="cli-terminal-screen" class="terminal-screen"></div>
 
         <div class="terminal-keys-bar" aria-label="Quick TUI navigation keys">
+          <button type="button" class="btn btn-sm" id="btn-term-copy">Copy</button>
           <button type="button" class="btn btn-sm mono" data-term-key="up" title="Arrow Up">↑</button>
           <button type="button" class="btn btn-sm mono" data-term-key="down" title="Arrow Down">↓</button>
           <button type="button" class="btn btn-sm mono" data-term-key="left" title="Arrow Left">←</button>
@@ -5668,6 +5675,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     term.open(container);
+    enableTerminalTouch(term, container);
     activeXterm = term;
     activeFitAddon = fitAddon;
 
@@ -5709,6 +5717,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
     if (e.target === e.currentTarget) closeTermModal();
   });
 
+  document.getElementById("btn-term-copy")?.addEventListener("click", () => activeXterm && showTerminalText(activeXterm));
   document.getElementById("btn-term-restart")?.addEventListener("click", () => {
     startCliTerminalPreset(state.terminalPreset);
   });
