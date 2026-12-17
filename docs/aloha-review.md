@@ -41,6 +41,8 @@ Each of up to ten plans gets a fresh browser context at 390 and 1366 pixels. Tes
 
 ## Automated Kernbox release checks
 
+[AI account sign-in](../README.md#connect-an-ai-account-without-a-model-api-key) lets the agent work without a model API key. Studio uses the separate Kernbox token below to manage disposable VMs.
+
 Use a dedicated [Kernbox 0.16 account](https://github.com/patattzel/kernbox/tree/4bef477) with no secrets, private files, workspaces or shared mounts. Instance creation and deletion require a **full** personal access token. Grant it only to Studio. Rotate it regularly.
 
 1. Set `ALOHA_KERNBOX_URL` to an HTTPS origin such as `https://kernbox.example.org` and `ALOHA_KERNBOX_TOKEN` to the token. Set `ALOHA_KERNBOX_REQUIRED=1` to keep releases blocked if both settings go missing. The URL must resolve to a public address. Only explicit development auth allows HTTP on 127.0.0.1. Studio rejects redirects.

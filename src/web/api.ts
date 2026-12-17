@@ -618,6 +618,14 @@ export const studioApi = {
     });
   },
 
+  async accountStatus(id: import("../shared/ai-accounts.js").AiAccount): Promise<{ installed: boolean; authenticated: boolean }> {
+    return requestJson("/api/cli/account/status", { method: "POST", body: JSON.stringify({ id }) });
+  },
+
+  async signOutAccount(id: import("../shared/ai-accounts.js").AiAccount): Promise<{ ok: boolean }> {
+    return requestJson("/api/cli/account/logout", { method: "POST", body: JSON.stringify({ id }) });
+  },
+
   async installCliTool(id: Exclude<AgentAdapterId, "acp" | "direct-llm" | "custom">): Promise<CliInstallResponse> {
     return requestJson<CliInstallResponse>("/api/cli/install", {
       method: "POST",

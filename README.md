@@ -19,6 +19,19 @@
 
 ---
 
+## Connect an AI account without a model API key
+
+1. Open **Site & Access → AI account**. Choose **ChatGPT via Codex**, **Claude via Claude Code** or **Google via Antigravity**. New sites can also sign in during setup.
+2. Select **Install & sign in** or **Sign in**. Follow the provider link. For ChatGPT, enter the device code on the OpenAI page. Your account or workspace must allow device sign-in and Codex access.
+3. When the CLI confirms login, choose **Done → Use account**. The setup wizard saves the selection when you launch the site.
+4. Try **Test and repair with AI**. Edits, enabled reviews and repairs use the CLI session and its default model. The standalone terminal remains independent.
+
+The provider's plan, usage limits and any enabled overage charges apply. ALOHA’s API budget only covers metered proxy requests. **Sign out** pauses account runs for the whole site until someone signs in again. Switching back to **Use configured adapter** explicitly restores the previous adapter and its billing settings.
+
+The CLI stores its session in the site's agent home, outside the app repository. Anyone with Studio terminal access can use that session. Only connect accounts on trusted installations and protect Cloudron backups. The AI profile export does not include CLI session files.
+
+Local release checks run without a Kernbox connection. The [optional Kernbox VM](docs/aloha-review.md#automated-kernbox-release-checks) has separate credentials for creating and deleting guests.
+
 ## Documentation
 
 - **[Architecture & Security Specification](docs/architecture.md)** — Dual-origin `httpPorts` isolation, runtime privilege separation, proxies, `aloha.*` bridges, and Cloudron 10+ packaging.

@@ -1,7 +1,8 @@
-import { chmodSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { AI_ACCOUNTS, type AiAccount } from "../../shared/ai-accounts.js";
 import type { AgentAdapterId, CliToolStatus } from "../../shared/types.js";
 import type { RuntimeBackend } from "../runtime/launcher.js";
 
@@ -112,6 +113,43 @@ export function listCliToolStatuses(toolsDir: string): CliToolStatus[] {
   });
 }
 
+export const ACCOUNT_LOGIN_ARGS: Record<AiAccount, string[]> = {
+  codex: ["login", "--device-auth"],
+  "claude-code": ["auth", "login", "--claudeai"],
+  antigravity: ["login", "--no-browser"]
+};
+
+// Do not return provider output. Status may include an email address or a partial key.
+export async function accountStatus(id: AiAccount, toolsDir: string, cwd: string, backend: RuntimeBackend) {
+  const binary = resolveCliBinary(id, toolsDir);
+  if (!binary.path) return { installed: false, authenticated: false };
+  const args = id === "codex" ? ["login", "status"] :
+    id === "claude-code" ? ["auth", "status", "--json"] : ["login", "--status"];
+  const res = await backend.runShortTask({
+    command: binary.path, args, cwd, env: { NO_COLOR: "1" }, timeoutMs: 15000
+  });
+  if (res.timedOut || res.exitCode !== 0) return { installed: true, authenticated: false };
+  let authenticated = false;
+  if (id === "codex") {
+    authenticated = /(?:^|\n)\s*Logged in (?:using|with) ChatGPT\b/i.test(res.stdout + "\n" + res.stderr);
+  } else if (id === "claude-code") {
+    try {
+      const login = JSON.parse(res.stdout);
+      authenticated = login.loggedIn === true && login.authMethod === "claude.ai";
+    } catch {
+      // An unknown response must never silently enable API billing.
+    }
+  } else {
+    authenticated = !/not (?:logged|signed) in|unauthenticated/i.test(res.stdout + res.stderr);
+  }
+  return { installed: true, authenticated };
+}
+
+export async function requireAiAccount(id: AiAccount, toolsDir: string, cwd: string, backend: RuntimeBackend) {
+  const status = await accountStatus(id, toolsDir, cwd, backend);
+  if (!status.authenticated) throw Error("Sign in to " + AI_ACCOUNTS[id].label + " under Site & Access. No API fallback was used.");
+}
+
 export async function checkAgyAuthStatus(
   toolsDir: string,
   appRepoDir: string,
@@ -213,24 +251,33 @@ export async function installCliTool(
       throw new Error(`CLI tool ${id} is missing npmPackage definition`);
     }
     await execFileAsync(
-      "npm",
-      ["install", "--ignore-scripts", "--prefix", toolsDir, "--no-audit", "--no-fund", def.npmPackage],
+      "/bin/sh",
+      // Cloudron starts Studio with umask 0007. CLI files need to be readable by the separate agent UID.
+      ["-c", 'umask 022 && exec npm "$@"', "npm", "install", "--ignore-scripts", "--prefix", toolsDir, "--no-audit", "--no-fund", def.npmPackage],
       {
         timeout: 180_000,
         env: {
           PATH: process.env.PATH || "/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin",
           HOME: "/tmp",
           TMPDIR: "/tmp",
-          NPM_CONFIG_CACHE: "/tmp/.npm"
+          NPM_CONFIG_CACHE: "/tmp/.npm",
+          // Limit deployment proxy settings to the installer. Do not pass them to agent sessions.
+          HTTPS_PROXY: process.env.HTTPS_PROXY ?? process.env.https_proxy,
+          HTTP_PROXY: process.env.HTTP_PROXY ?? process.env.http_proxy,
+          NO_PROXY: process.env.NO_PROXY ?? process.env.no_proxy,
+          NODE_EXTRA_CA_CERTS: process.env.NODE_EXTRA_CA_CERTS
         }
       }
     );
-    const nmBin = join(toolsDir, "node_modules", ".bin", def.binaryName);
+    // Claude's npm shim requires postinstall. Use its platform package directly and keep scripts disabled.
+    const nativeClaude = join(toolsDir, "node_modules", "@anthropic-ai", "claude-code-linux-" + process.arch, "claude");
+    const nmBin = id === "claude-code" && process.platform === "linux" && existsSync(nativeClaude)
+      ? nativeClaude : join(toolsDir, "node_modules", ".bin", def.binaryName);
     const targetBin = join(binDir, def.binaryName);
-    if (existsSync(nmBin) && !existsSync(targetBin)) {
-      const { symlinkSync } = await import("node:fs");
-      symlinkSync(nmBin, targetBin);
-    }
+    if (!existsSync(nmBin)) throw Error("CLI installation did not produce an executable");
+    const previous = lstatSync(targetBin, { throwIfNoEntry: false });
+    if (previous?.isSymbolicLink() && readlinkSync(targetBin) !== nmBin) rmSync(targetBin);
+    if (!existsSync(targetBin)) symlinkSync(nmBin, targetBin);
   }
 
   const resolved = resolveCliBinary(id, toolsDir);
@@ -253,6 +300,7 @@ export function buildCliInvocation(opts: {
   model: string;
   provider: string;
   customCommand?: string;
+  account?: boolean;
 }): { command: string; args: string[] } {
   switch (opts.adapter) {
     case "antigravity":
@@ -270,12 +318,14 @@ export function buildCliInvocation(opts: {
     case "claude-code":
       return {
         command: opts.binaryPath,
-        args: ["-p", "--output-format", "stream-json", "--verbose", "--model", opts.model, opts.prompt]
+        args: ["-p", "--output-format", "stream-json", "--verbose",
+          ...(opts.account ? ["--permission-mode", "acceptEdits"] : ["--model", opts.model]), "--", opts.prompt]
       };
     case "codex":
       return {
         command: opts.binaryPath,
-        args: ["exec", "--json", "--sandbox", "workspace-write", "--model", opts.model, opts.prompt]
+        args: ["exec", "--json", "--skip-git-repo-check", "--sandbox", "workspace-write",
+          ...(opts.account ? ["-c", 'forced_login_method="chatgpt"'] : ["--model", opts.model]), "--", opts.prompt]
       };
     case "gemini":
       return {
@@ -315,6 +365,10 @@ export function parseNdjsonAgentLine(line: string): {
   if (!trimmed.startsWith("{")) return {};
   try {
     const obj = JSON.parse(trimmed) as Record<string, unknown>;
+    if (obj.type === "item.completed" && obj.item && typeof obj.item === "object") {
+      const item = obj.item as { type?: string; text?: string };
+      if (item.type === "agent_message" && typeof item.text === "string") return { assistantText: item.text };
+    }
     if (typeof obj.total_cost_usd === "number") {
       return { costUsd: obj.total_cost_usd, assistantText: typeof obj.result === "string" ? obj.result : undefined };
     }

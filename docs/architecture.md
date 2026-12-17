@@ -91,10 +91,11 @@ Running AI-generated web code for non-programmers requires strict, automatic gua
 1. **Container privilege separation:**
    - `cloudron` (UID 1000) owns `/app/data/studio/` (`0700`): the AES-256-GCM Secret Vault, OAuth tokens, Cloudron SMTP/IMAP credentials, LLM proxy, and Studio server.
    - Live OpenResty runs as `aloha-app` (UID 2000). CLI agents run as `aloha-agent` (2001). Preview uses UID 2002 with group 2001. Disposable OpenResty and Firefox run as `aloha-test` (2002). The launcher clears supplementary groups.
-   - Neither AI-generated Lua code nor an agent CLI shell command can read `/app/data/studio/` or any raw secret file.
+   - Studio storage is private to the control plane. Account sessions belong to the agent user in `/app/data/agent-home/`. Processes and users with agent shell access share those credentials.
 2. **Zero-Secret-Exposure Credential-Injecting LLM Proxy:**
    - Agent CLI subprocesses **never** receive real `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` values in their environment.
-   - For each run, the Control Plane mints a single-use ephemeral token (`aloha_run_<random>`) and points `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` / `GEMINI_API_BASE` to the local proxy.
+   - When an account is selected, Studio checks the CLI login before each attempt and skips the LLM proxy, API credentials and provider-specific model overrides. Authentication failures stop the run. Provider limits apply to subscription usage.
+   - For API runs, the Control Plane mints an ephemeral token (`aloha_run_<random>`) and points `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` / `GEMINI_API_BASE` to the local proxy.
    - The proxy swaps the ephemeral token for the decrypted key in memory on outbound requests — simultaneously enforcing **model allowlists, rate limits, and hard daily cost budgets**.
 3. **< 20 ms Pre-Serve Lua Gate & Safe Mode:**
    - Before any edited `.lua` or `.etlua` file is committed or served, a fast validation gate runs:
@@ -133,11 +134,11 @@ To let every user choose their preferred AI CLI and subscription without vendor 
 2. **Built-in Headless CLI Adapters:**
    - **OpenCode** *(pre-installed in Docker image)*: `opencode run --format json -m <provider/model>` — works out of the box on minute 1 with 75+ providers (Anthropic, OpenAI, Google, OpenRouter, DeepSeek, Mistral, and local Cloudron **Ollama / LiteLLM**).
    - **Claude Code**: `claude -p --output-format stream-json --verbose`
-   - **OpenAI Codex CLI**: `codex exec --json --sandbox workspace-write`
+   - **OpenAI Codex CLI**: `codex exec --json --skip-git-repo-check --sandbox workspace-write`
    - **Google Gemini CLI**: `gemini -p --output-format stream-json` (or native ACP)
    - **Custom CLI / ACP Template**: Configurable command template stored in `/app/data/studio/agents.json` for Goose, Pi, Qwen Code, or custom wrappers.
-3. **Read-Only Rootfs CLI Management (`/app/data/studio/tools/`):**
-   - Admins can install or update `claude`, `codex`, `gemini`, or ACP bridges in 1 click directly into `/app/data/studio/tools/` without waiting for a new Docker image.
+3. **Read-Only Rootfs CLI Management (`/app/data/tools/`):**
+   - Admins can install or update `claude`, `codex`, `gemini`, or ACP bridges in 1 click directly into `/app/data/tools/` without waiting for a new Docker image.
    - Supports both **API Keys** (AES-256-GCM Vault) and **OAuth / Device-Code subscription logins** via a clean browser modal.
 
 ---

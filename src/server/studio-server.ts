@@ -18,7 +18,11 @@ import type {
   ThemeTokens
 } from "../shared/types.js";
 import type { AgentOrchestrator } from "./agents/agent-orchestrator.js";
+import { AI_ACCOUNTS, isAiAccount, type AiAccount } from "../shared/ai-accounts.js";
 import {
+  ACCOUNT_LOGIN_ARGS,
+  accountStatus,
+  requireAiAccount,
   checkAgyAuthStatus,
   installCliTool,
   listCliToolStatuses,
@@ -481,6 +485,12 @@ export class StudioServer {
       res.json(payload);
     });
 
+    const verifyAccount = async (id: unknown) => {
+      if (id == null) return;
+      if (!isAiAccount(id)) throw Error("Unsupported AI account");
+      await requireAiAccount(id, this.options.toolsDir, this.options.timeMachine.options.appRepoDir, this.options.runtimeBackend);
+    };
+
     this.app.post("/api/onboarding", async (req, res) => {
       try {
         const body = (req.body ?? {}) as Record<string, unknown>;
@@ -503,16 +513,17 @@ export class StudioServer {
         const publishMode = accessMode === "only_me" ? "turbo" : "safe";
         const mailEnabled = typeof body.mailEnabled === "boolean" ? body.mailEnabled : cur.mailEnabled;
 
-        if (typeof body.secretName === "string" && typeof body.apiKey === "string" && body.apiKey.trim()) {
-          this.options.vault.setSecret(body.secretName.trim(), body.apiKey.trim());
-        }
-
         const nextAgentConfig: AgentConfig = {
           ...cur.agentConfig,
           ...(body.agentConfig && typeof body.agentConfig === "object"
             ? (body.agentConfig as Partial<AgentConfig>)
             : {})
         };
+
+        await verifyAccount(nextAgentConfig.accountAdapter);
+        if (!nextAgentConfig.accountAdapter && typeof body.secretName === "string" && typeof body.apiKey === "string" && body.apiKey.trim()) {
+          this.options.vault.setSecret(body.secretName.trim(), body.apiKey.trim());
+        }
 
         const nextConfig: SiteConfig = {
           ...cur,
@@ -1022,6 +1033,9 @@ export class StudioServer {
           }
         };
 
+        if (nextConfig.agentConfig.accountAdapter !== cur.agentConfig.accountAdapter) {
+          await verifyAccount(nextConfig.agentConfig.accountAdapter);
+        }
         if (nextConfig.safeMode && nextConfig.agentConfig.customCommand?.trim()) {
           res.status(400).json({ error: "Custom CLI commands cannot be enabled while Safe Mode is active." });
           return;
@@ -1128,6 +1142,41 @@ export class StudioServer {
         });
       } catch (err) {
         res.status(400).json({ error: err instanceof Error ? err.message : String(err) });
+      }
+    });
+
+    this.app.post("/api/cli/account/status", async (req, res) => {
+      const id = req.body?.id;
+      if (!isAiAccount(id)) {
+        res.status(400).json({ error: "Unsupported AI account" });
+        return;
+      }
+      try {
+        const status = await accountStatus(id, this.options.toolsDir, this.options.timeMachine.options.appRepoDir, this.options.runtimeBackend);
+        res.json(status);
+      } catch {
+        res.status(503).json({ error: "Cannot check CLI login. Verify the CLI installation." });
+      }
+    });
+
+    this.app.post("/api/cli/account/logout", async (req, res) => {
+      const id = req.body?.id;
+      if (!isAiAccount(id)) {
+        res.status(400).json({ error: "Unsupported AI account" });
+        return;
+      }
+      try {
+        const command = resolveCliBinary(id, this.options.toolsDir).path;
+        if (!command) throw Error("CLI missing");
+        const result = await this.options.runtimeBackend.runShortTask({
+          command, args: id === "claude-code" ? ["auth", "logout"] : ["logout"],
+          cwd: this.options.timeMachine.options.appRepoDir, env: { NO_COLOR: "1" }, timeoutMs: 15000
+        });
+        if (result.exitCode !== 0 || result.timedOut) throw Error("Logout failed");
+        // Keep the account selected. A later run requires login instead of switching to API billing.
+        res.json({ ok: true });
+      } catch {
+        res.status(503).json({ error: "Could not sign out. Check the CLI session." });
       }
     });
 
@@ -1899,7 +1948,8 @@ export class StudioServer {
                     });
                   });
               } else if (msg.type === "terminal:input" && typeof msg.data === "string") {
-                const targetId = typeof msg.sessionId === "string" ? msg.sessionId : attachedSessionId;
+                // Explicit workbench IDs go to the persistent shell. Login codes belong to the modal PTY.
+                const targetId = typeof msg.sessionId === "string" ? msg.sessionId : null;
                 if (targetId && this.persistentTerminals.has(targetId)) {
                   this.persistentTerminals.get(targetId)?.handle.write(msg.data);
                 } else {
@@ -1908,7 +1958,8 @@ export class StudioServer {
               } else if (msg.type === "terminal:resize") {
                 const cols = Math.min(240, Math.max(40, Number(msg.cols) || 100));
                 const rows = Math.min(80, Math.max(12, Number(msg.rows) || 26));
-                const targetId = typeof msg.sessionId === "string" ? msg.sessionId : attachedSessionId;
+                // Explicit workbench IDs go to the persistent shell. Login codes belong to the modal PTY.
+                const targetId = typeof msg.sessionId === "string" ? msg.sessionId : null;
                 if (targetId && this.persistentTerminals.has(targetId)) {
                   this.persistentTerminals.get(targetId)?.handle.resize(cols, rows);
                 } else {
@@ -1965,7 +2016,14 @@ export class StudioServer {
     if (preset === "shell") {
       return { ok: true, command: "/bin/bash", args: ["-i"], label: "Shell" };
     }
-    if (preset === "agy-login" || preset === "agy") {
+    const login = (Object.keys(AI_ACCOUNTS) as AiAccount[]).find(id => AI_ACCOUNTS[id].preset === preset);
+    if (login) {
+      const command = resolveCliBinary(login, this.options.toolsDir).path;
+      return command
+        ? { ok: true, command, args: ACCOUNT_LOGIN_ARGS[login], label: AI_ACCOUNTS[login].label }
+        : { ok: false, error: "Install the selected CLI first." };
+    }
+    if (preset === "agy") {
       const bin = resolveCliBinary("antigravity", this.options.toolsDir).path;
       if (!bin) {
         return {
@@ -1973,9 +2031,7 @@ export class StudioServer {
           error: "Antigravity CLI (agy) is not installed yet. Click Install agy or run the installer in Shell."
         };
       }
-      return preset === "agy-login"
-        ? { ok: true, command: bin, args: ["login", "--no-browser"], label: "agy login" }
-        : { ok: true, command: bin, args: [], label: "agy" };
+      return { ok: true, command: bin, args: [], label: "agy" };
     }
     if (preset === "claude-code" || preset === "codex" || preset === "gemini" || preset === "opencode") {
       const bin = resolveCliBinary(preset, this.options.toolsDir).path;

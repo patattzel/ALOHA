@@ -326,7 +326,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
 
   const runtimeBackend: RuntimeBackend = existsSync(launcherSocketPath)
     ? new SocketLauncherBackend(launcherSocketPath)
-    : new LocalDirectRuntimeBackend();
+    : new LocalDirectRuntimeBackend(join(dataDir, "agent-home"));
   const openresty = new OpenRestyManager(runtimeBackend);
 
   const checkUi = async (root: string, socketPath: string) => {

@@ -1,3 +1,4 @@
+import { AI_ACCOUNTS, isAiAccount, type AiAccount } from "../shared/ai-accounts.js";
 import {
   ApiError,
   StudioSocketClient,
@@ -3910,10 +3911,90 @@ function renderTimeMachineTab(main: HTMLElement): void {
 
 // ==================== TAB 4: SHARE & AI ====================
 
+let pendingAccount: AiAccount | null | undefined;
+let onboardingAccount = true;
+let returnToSetup = false;
+
+function accountControls(id: AiAccount, installed: boolean): string {
+  return `
+    <div class="field" data-account-panel>
+      <p class="card-desc">Use ${AI_ACCOUNTS[id].label} and its default model for edits, reviews and repairs. The provider’s plan limits apply. The API budget does not cover account usage. Everyone with Studio access can use this connection.</p>
+      <div style="display:flex;flex-wrap:wrap;align-items:center;gap:10px">
+        <button type="button" class="btn" data-account-login>${installed ? "Sign in" : "Install &amp; sign in"}</button>
+        <button type="button" class="btn" data-account-logout hidden>Sign out</button>
+        <output aria-live="polite" data-account-status>${installed ? "Checking sign-in…" : "CLI installation required"}</output>
+      </div>
+    </div>`;
+}
+
+function bindAccountControls(root: HTMLElement, id: AiAccount, setup: boolean): void {
+  const button = root.querySelector<HTMLButtonElement>("[data-account-login]")!;
+  const status = root.querySelector<HTMLElement>("[data-account-status]")!;
+  const signOut = root.querySelector<HTMLButtonElement>("[data-account-logout]")!;
+  signOut.style.display = "none";
+  signOut.addEventListener("click", async () => {
+    signOut.disabled = true;
+    try {
+      await studioApi.signOutAccount(id);
+      proceed.disabled = true;
+      status.textContent = "Signed out. Account runs are paused until you sign in again.";
+      button.textContent = "Sign in";
+      signOut.style.display = "none";
+    } catch (err) {
+      status.textContent = err instanceof Error ? err.message : "Sign-out failed";
+    } finally {
+      signOut.disabled = false;
+    }
+  });
+  const proceed = root.querySelector<HTMLButtonElement>(setup ? "#ob-next-btn" : "#save-ai-account")!;
+  proceed.disabled = true;
+  const installed = () => state.bootstrap?.cliTools.some(tool => tool.id === id && tool.installed);
+  if (installed()) {
+    void studioApi.accountStatus(id).then(result => {
+      status.textContent = result.authenticated ? "Signed in" : "Sign-in required";
+      signOut.hidden = !result.authenticated;
+      signOut.style.display = result.authenticated ? "" : "none";
+      button.textContent = result.authenticated ? "Switch account" : "Sign in";
+      proceed.disabled = !result.authenticated;
+    }).catch(() => { status.textContent = "Could not check sign-in"; });
+  }
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      if (!installed()) {
+        status.textContent = "Installing CLI…";
+        const res = await studioApi.installCliTool(id);
+        if (state.bootstrap && res.cliTools) state.bootstrap.cliTools = res.cliTools;
+        if (!installed()) throw Error("Installation failed. Check the server logs.");
+      }
+      if (!button.isConnected) return;
+      returnToSetup = setup;
+      openCliTerminal(AI_ACCOUNTS[id].preset);
+    } catch (err) {
+      status.textContent = err instanceof Error ? err.message : "Sign-in failed";
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+function finishLoginTerminal(): void {
+  stopCliTerminal();
+  state.terminalUrl = null;
+  state.terminalOutput = "";
+  state.modal = returnToSetup ? { kind: "onboarding", step: 1 } : { kind: "none" };
+  returnToSetup = false;
+  renderModal();
+  if (state.activeTab === "settings") renderMainBody();
+}
+
 function renderShareAiTab(main: HTMLElement): void {
   const b = state.bootstrap;
   if (!b) return;
   const { config, secrets } = b;
+
+  const current = config.agentConfig.accountAdapter;
+  const selected = pendingAccount !== undefined ? pendingAccount : isAiAccount(current) ? current : null;
 
   const accessCards: Array<{ id: AccessMode; title: string; desc: string; ic: IconName }> = [
     { id: "only_me", title: "Only Me", desc: "Protected by your Cloudron owner login", ic: "lock" },
@@ -3932,6 +4013,20 @@ function renderShareAiTab(main: HTMLElement): void {
             <div class="aloha-manifesto-strip">ALOHA Philosophy · Live OpenResty + Lapis + HTMX · Zero lock-in, your server, your CLI.</div>
           </div>
         </div>
+
+        <section class="card card-pad" style="display:grid;gap:12px;">
+          <h2 class="card-title">AI account</h2>
+          <p class="card-desc">Use your existing subscription without entering a model API key. Currently using ${isAiAccount(current) ? AI_ACCOUNTS[current].label : escapeHtml(config.agentConfig.adapter)}.</p>
+          <label class="field">
+            <span class="field-label">Connection for automatic tasks</span>
+            <select class="select" id="ai-account">
+              <option value="">Configured adapter · ${escapeHtml(config.agentConfig.adapter)}</option>
+              ${Object.entries(AI_ACCOUNTS).map(([id, item]) => `<option value="${id}" ${selected === id ? "selected" : ""}>${item.label}</option>`).join("")}
+            </select>
+          </label>
+          ${selected ? accountControls(selected, b.cliTools.some(tool => tool.id === selected && tool.installed)) : ""}
+          <div><button class="btn btn-primary" id="save-ai-account" type="button" ${!selected && !current ? "disabled" : ""}>${selected ? "Use account" : "Use configured adapter"}</button></div>
+        </section>
 
         <!-- 1. Site Access & Publishing -->
         <section class="card card-pad" style="display:flex;flex-direction:column;gap:16px;">
@@ -4108,6 +4203,24 @@ function renderShareAiTab(main: HTMLElement): void {
       </div>
     </div>
   `;
+
+  main.querySelector("#ai-account")?.addEventListener("change", event => {
+    const id = (event.target as HTMLSelectElement).value;
+    pendingAccount = isAiAccount(id) ? id : null;
+    renderShareAiTab(main);
+  });
+  if (selected) bindAccountControls(main, selected, false);
+  main.querySelector("#save-ai-account")?.addEventListener("click", async () => {
+    try {
+      const res = await studioApi.saveSettings({ agentConfig: { accountAdapter: selected } });
+      pendingAccount = undefined;
+      b.config = res.config;
+      renderMainBody();
+      addToast("AI connection saved.", "success");
+    } catch (err) {
+      addToast(err instanceof Error ? err.message : "Could not save AI connection.", "danger");
+    }
+  });
 
   main.querySelectorAll<HTMLButtonElement>("[data-access-mode]").forEach((btn) => {
     btn.addEventListener("click", async () => {
@@ -5355,6 +5468,7 @@ function renderAgyLoginModal(root: HTMLElement): void {
 }
 
 function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): void {
+  const login = Object.values(AI_ACCOUNTS).find(item => item.preset === preset);
   const presets: Array<{ id: TerminalPresetId; label: string }> = [
     { id: "agy-login", label: "agy login" },
     { id: "agy", label: "agy" },
@@ -5375,13 +5489,13 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
 
   root.innerHTML = `
     <div id="modal-backdrop" class="modal-backdrop">
-      <div class="modal-dialog is-terminal" role="dialog" aria-label="Kernbox CLI Terminal">
+      <div class="modal-dialog is-terminal" role="dialog" aria-label="AI CLI Terminal">
         <div class="modal-head">
           <div style="display:flex;align-items:center;gap:10px;min-width:0;">
             ${icon("terminal", 16)}
             <div style="min-width:0;">
               <h2 class="modal-title" style="display:flex;align-items:center;gap:8px;">
-                <span>CLI Terminal</span>
+                <span>${login ? login.label : "CLI Terminal"}</span>
                 <span id="cli-terminal-status" class="pill ${state.terminalRunning ? "pill-success" : ""}">${state.terminalRunning ? "Running" : "Stopped"}</span>
               </h2>
               <div class="card-desc">Click inside the terminal to type directly (↑/↓/←/→, Enter, Tab, Space, Esc) · Isolated <code class="mono">aloha-agent</code> (UID 2001)</div>
@@ -5389,11 +5503,12 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
           </div>
           <div style="display:flex;align-items:center;gap:6px;">
             <button id="btn-term-restart" type="button" class="btn btn-sm">${icon("refresh", 12)} Restart</button>
-            <button id="btn-term-close" type="button" class="btn btn-ghost btn-icon">${icon("x", 16)}</button>
+            <button id="btn-term-close" type="button" class="btn" aria-label="Close terminal">${login ? "Done" : icon("x", 16)}</button>
           </div>
         </div>
 
-        <div class="terminal-preset-bar">
+        ${login ? `<p class="card-desc">Follow the sign-in link below. ${preset === "codex-login" ? "Enter the device code on the OpenAI page. " : ""}After the CLI confirms sign-in, select Done.</p>` : ""}
+        <div class="terminal-preset-bar" ${login ? 'style="display:none"' : ""}>
           ${presets
             .map(
               (p) => `
@@ -5489,12 +5604,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
 
   updateTerminalChromeInPlace();
 
-  const closeTermModal = () => {
-    stopCliTerminal();
-    state.modal = { kind: "none" };
-    renderModal();
-    void refreshAgyStatus();
-  };
+  const closeTermModal = finishLoginTerminal;
 
   document.getElementById("btn-term-close")?.addEventListener("click", closeTermModal);
   document.getElementById("modal-backdrop")?.addEventListener("click", (e) => {
@@ -5546,6 +5656,7 @@ function renderCliTerminalModal(root: HTMLElement, preset: TerminalPresetId): vo
 }
 
 function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
+  const account = onboardingAccount && isAiAccount(state.obAdapter) ? state.obAdapter : null;
   const obCliOptions: Array<{ id: AgentAdapterId; title: string; desc: string }> = [
     { id: "antigravity", title: "Google Antigravity CLI (agy)", desc: "Sign in with your AGY account · zero API key needed" },
     { id: "opencode", title: "OpenCode", desc: "Pre-installed · 75+ providers or Ollama" },
@@ -5613,6 +5724,12 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
                 .join("")}
             </div>
 
+            ${isAiAccount(state.obAdapter) && state.obAdapter !== "antigravity" ? `
+              <label class="check-row">
+                <input type="checkbox" id="ob-use-account" ${account ? "checked" : ""} />
+                <span>Sign in with ${AI_ACCOUNTS[state.obAdapter].label} without an API key</span>
+              </label>` : ""}
+            ${account ? accountControls(account, !!state.bootstrap?.cliTools.some(tool => tool.id === account && tool.installed)) : `
             <div class="form-grid-2">
               <label class="field">
                 <span class="field-label">Provider</span>
@@ -5631,6 +5748,7 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
               </label>
             </div>
 
+            `}
             <div style="padding:10px 12px;border-radius:var(--radius-sm);background:var(--bg);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:10px;">
               <span style="font-size:12px;color:var(--ink-muted);">Have an encrypted AI profile from another Cloudron site?</span>
               <button id="ob-open-import" type="button" class="btn btn-sm">${icon("upload", 12)} Import Profile</button>
@@ -5726,12 +5844,20 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
   });
 
   if (step === 1) {
+    if (account) bindAccountControls(root, account, true);
+    document.getElementById("ob-use-account")?.addEventListener("change", e => {
+      onboardingAccount = (e.target as HTMLInputElement).checked;
+      state.obApiKey = "";
+      renderModal();
+    });
     root.querySelectorAll<HTMLButtonElement>("[data-ob-adapter]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.obAdapter = btn.dataset.obAdapter as AgentAdapterId;
+        state.obApiKey = "";
+        onboardingAccount = true;
         if (state.obAdapter === "claude-code") state.obProvider = "anthropic";
         else if (state.obAdapter === "codex") state.obProvider = "openai";
-        else if (state.obAdapter === "gemini") state.obProvider = "gemini";
+        else if (state.obAdapter === "gemini" || state.obAdapter === "antigravity") state.obProvider = "gemini";
         renderModal();
       });
     });
@@ -5808,11 +5934,12 @@ function renderOnboardingModal(root: HTMLElement, step: 1 | 2 | 3): void {
           accessMode: state.obAccessMode,
           mailEnabled: state.obMailEnabled,
           agentConfig: {
-            adapter: state.obAdapter,
-            provider: state.obProvider
+            adapter: account ? "direct-llm" : state.obAdapter,
+            accountAdapter: account,
+            provider: account ? AI_ACCOUNTS[account].provider : state.obProvider
           },
-          apiKey: state.obApiKey.trim() || undefined,
-          secretName: state.obApiKey.trim() ? secretMap[state.obProvider] : undefined
+          apiKey: account ? undefined : state.obApiKey.trim() || undefined,
+          secretName: !account && state.obApiKey.trim() ? secretMap[state.obProvider] : undefined
         });
         state.obSubmitting = false;
         state.modal = { kind: "none" };
@@ -5889,6 +6016,8 @@ document.addEventListener("keydown", (e) => {
   if (state.healthPopoverOpen) {
     state.healthPopoverOpen = false;
     renderTopbar();
+  } else if (state.modal.kind === "cli_terminal") {
+    finishLoginTerminal();
   } else if (state.modal.kind !== "none" && state.modal.kind !== "onboarding") {
     state.modal = { kind: "none" };
     renderModal();

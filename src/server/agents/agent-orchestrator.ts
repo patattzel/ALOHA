@@ -14,7 +14,8 @@ import type { LlmProxyServer } from "../security/llm-proxy.js";
 import { CheckFailure } from "../runtime/kernbox.js";
 import type { SecretVault } from "../security/vault.js";
 import { LuaGateBlockedError, WorkspaceChanged, type TimeMachine } from "../versioning/time-machine.js";
-import { buildCliInvocation, parseNdjsonAgentLine, resolveCliBinary } from "./cli-adapters.js";
+import { AI_ACCOUNTS, isAiAccount } from "../../shared/ai-accounts.js";
+import { requireAiAccount, buildCliInvocation, parseNdjsonAgentLine, resolveCliBinary } from "./cli-adapters.js";
 import { runDirectLlmAgent } from "./direct-llm-adapter.js";
 
 const MAX_AGENT_LOG_BYTES = 500 * 1024;
@@ -173,8 +174,14 @@ export class AgentOrchestrator {
 
   private async executeRun(input: AgentRunInput, frozenTests?: string): Promise<AgentRunOutcome> {
     const config = this.deps.getSiteConfig();
-    const { agentConfig } = config;
-    const chosenModel = input.modelOverride || agentConfig.builderModel;
+    const account = config.agentConfig.accountAdapter;
+    if (account != null && !isAiAccount(account)) throw Error("Unknown AI account. Check Site & Access.");
+    const agentConfig = account
+      ? { ...config.agentConfig, adapter: account, provider: AI_ACCOUNTS[account].provider }
+      : config.agentConfig;
+    const chosenModel = account ? "CLI default" : input.modelOverride || agentConfig.builderModel;
+    const useProxy = !account && agentConfig.adapter !== "antigravity";
+    const metered = useProxy && agentConfig.provider !== "ollama";
 
     // Check after waiting for the queue, before spending money or touching files.
     if (input.expectedSha && !(await this.deps.timeMachine.isCleanCheckpoint(input.expectedSha))) {
@@ -199,8 +206,7 @@ export class AgentOrchestrator {
 
     const budgetBefore = this.deps.eventsDb.getBudgetSummary(config.dailyBudgetUsd);
     if (
-      agentConfig.provider !== "ollama" &&
-      agentConfig.adapter !== "antigravity" &&
+      metered &&
       budgetBefore.todayUsd >= config.dailyBudgetUsd
     ) {
       const msg = `Daily AI budget cap (\$${config.dailyBudgetUsd.toFixed(2)}) reached.`;
@@ -221,13 +227,13 @@ export class AgentOrchestrator {
       return { runId: run.id, ok: false, summary: errMsg, costUsd: 0, errorMessage: errMsg };
     }
 
-    const proxyBaseUrl = this.deps.llmProxy.getBaseUrl();
-    const runToken = this.deps.llmProxy.mintRunToken({
+    const proxyBaseUrl = useProxy ? this.deps.llmProxy.getBaseUrl() : "";
+    const runToken = useProxy ? this.deps.llmProxy.mintRunToken({
       runId: run.id,
       provider: agentConfig.provider,
       model: chosenModel,
       dailyCapUsd: config.dailyBudgetUsd
-    });
+    }) : "";
 
     this.appendCoordinationLog(`START run=${run.id} trigger=${input.trigger} adapter=${agentConfig.adapter}`);
     this.emitCard(
@@ -250,6 +256,7 @@ export class AgentOrchestrator {
       const repoDir = this.deps.timeMachine.options.appRepoDir;
 
       const generate = async (fullPrompt: string) => {
+        if (account) await requireAiAccount(account, this.deps.toolsDir, repoDir, this.deps.runtimeBackend);
         let attemptCost = 0;
         if (agentConfig.adapter === "direct-llm") {
           const res = await runDirectLlmAgent({
@@ -348,6 +355,7 @@ export class AgentOrchestrator {
             prompt: fullPrompt,
             model: chosenModel,
             provider: agentConfig.provider,
+            account: Boolean(account),
             customCommand: agentConfig.customCommand
           });
 
@@ -357,7 +365,10 @@ export class AgentOrchestrator {
               args: inv.args,
               cwd: repoDir,
               timeoutMs: 180_000,
-              env: {
+              env: account ? {
+                PATH: `${this.deps.toolsDir}/bin:/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin`,
+                NO_COLOR: "1"
+              } : {
                 PATH: `${this.deps.toolsDir}/bin:/usr/local/bin:/usr/bin:/bin`,
                 ANTHROPIC_BASE_URL: `${proxyBaseUrl}/anthropic`,
                 ANTHROPIC_API_KEY: runToken,
@@ -377,12 +388,12 @@ export class AgentOrchestrator {
                   this.emitCard(run.id, "file", parsed.cardTitle, parsed.cardDetail);
                 }
                 if (parsed.assistantText) summaryText = parsed.assistantText;
-                if (typeof parsed.costUsd === "number") attemptCost = parsed.costUsd;
+                if (metered && typeof parsed.costUsd === "number") attemptCost = parsed.costUsd;
               }
             }
           );
 
-          if (res.exitCode !== 0) {
+          if (res.timedOut || res.exitCode !== 0) {
             throw new Error(`CLI agent exited with code ${res.exitCode}: ${res.stderr.slice(0, 240)}`);
           }
         }
@@ -398,7 +409,7 @@ export class AgentOrchestrator {
       let checkpoint: CheckpointSummary;
       let feedback = "";
       for (let attempt = 0; ; attempt++) {
-        if (attempt && agentConfig.provider !== "ollama" && agentConfig.adapter !== "antigravity" &&
+        if (attempt && metered &&
           this.deps.eventsDb.getBudgetSummary(config.dailyBudgetUsd).todayUsd >= config.dailyBudgetUsd) {
           throw Error("Daily AI budget reached during repair.");
         }
@@ -490,7 +501,7 @@ export class AgentOrchestrator {
         errorMessage: msg
       };
     } finally {
-      this.deps.llmProxy.revokeRunToken(runToken);
+      if (runToken) this.deps.llmProxy.revokeRunToken(runToken);
     }
   }
 }

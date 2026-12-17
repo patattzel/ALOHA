@@ -1,6 +1,7 @@
 import net from "node:net";
+import { mkdirSync } from "node:fs";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runAcpSession, type AcpRunResult } from "../agents/acp-adapter.js";
 
@@ -292,6 +293,10 @@ export class SocketLauncherBackend implements RuntimeBackend {
 }
 
 export class LocalDirectRuntimeBackend implements RuntimeBackend {
+  constructor(private readonly agentHome: string) {
+    mkdirSync(agentHome, { recursive: true, mode: 0o700 });
+  }
+
   readonly kind = "local-direct" as const;
   private readonly services = new Map<string, ChildProcessWithoutNullStreams>();
 
@@ -381,10 +386,10 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
       const child = spawn(spec.command, spec.args, {
         cwd: spec.cwd,
         env: {
-          PATH: spec.env.PATH || "/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin",
-          HOME: spec.env.HOME || spec.cwd,
+          HOME: spec.env.HOME || this.agentHome,
           TMPDIR: "/tmp",
-          ...spec.env
+          ...spec.env,
+          PATH: dirname(process.execPath) + ":" + (spec.env.PATH || "/usr/local/bin:/usr/bin:/bin")
         },
         stdio: ["pipe", "pipe", "pipe"]
       });
@@ -429,7 +434,7 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
       command: spec.command,
       args: spec.args,
       cwd: spec.cwd,
-      env: spec.env,
+      env: { HOME: this.agentHome, ...spec.env },
       prompt: spec.prompt,
       timeoutMs: spec.timeoutMs
     });
@@ -444,12 +449,12 @@ export class LocalDirectRuntimeBackend implements RuntimeBackend {
     const child = spawn("python3", pyArgs, {
       cwd: spec.cwd,
       env: {
-        PATH: spec.env.PATH || process.env.PATH || "/usr/local/node-24/bin:/usr/local/bin:/usr/bin:/bin",
-        HOME: spec.env.HOME || process.env.HOME || spec.cwd,
+        HOME: spec.env.HOME || this.agentHome,
         TMPDIR: "/tmp",
         TERM: "xterm-256color",
         SSH_TTY: "/dev/pts/0",
-        ...spec.env
+        ...spec.env,
+        PATH: dirname(process.execPath) + ":" + (spec.env.PATH || process.env.PATH || "/usr/local/bin:/usr/bin:/bin")
       },
       stdio: ["pipe", "pipe", "pipe"]
     });

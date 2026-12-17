@@ -240,6 +240,7 @@ test("Full ALOHA Studio E2E with real OpenResty, Lapis portal-auth login/RBAC, m
 
     // Verify SQLite DB stored scrypt hash & admin role
     const appDb = new DatabaseSync(join(dataDir, "app", "data", "app.db"));
+    appDb.exec("PRAGMA busy_timeout = 5000");
     const aliceRow = appDb
       .prepare("SELECT id, email, role, password_hash FROM _aloha_users WHERE email = ?")
       .get("alice@club.example") as { id: number; email: string; role: string; password_hash: string };

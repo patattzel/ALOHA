@@ -15,6 +15,8 @@ export type AgentAdapterId =
   | "custom";
 
 export type TerminalPresetId =
+  | "codex-login"
+  | "claude-login"
   | "agy-login"
   | "agy"
   | "claude-code"
@@ -65,6 +67,8 @@ export interface SiteConfig {
 }
 
 export interface AgentConfig {
+  // An explicit account overrides the configured API adapter without erasing its settings.
+  accountAdapter?: import("./ai-accounts.js").AiAccount | null;
   adapter: AgentAdapterId;
   provider: "anthropic" | "openai" | "gemini" | "openrouter" | "ollama" | "custom";
   builderModel: string;

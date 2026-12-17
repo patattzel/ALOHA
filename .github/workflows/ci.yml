@@ -45,8 +45,8 @@ jobs:
       - run: npm ci
       - run: node node_modules/playwright-core/cli.js install --with-deps firefox
       - run: npm run typecheck
-      - run: npm test
       - run: npm run build
+      - run: npm test
       - run: npm run cloudron:verify
 
   container-smoke:
