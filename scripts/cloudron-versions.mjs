@@ -2,7 +2,7 @@ import { access, readFile, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const DEFAULT_REPO = "patattzel/ALOHA";
+const DEFAULT_REPO = "patattzel/aloha-studio";
 const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const DIGEST_IMAGE_RE = /^[^/\s]+(?:\/[^:\s@]+)+@sha256:[a-f0-9]{64}$/;
 const CATALOG_IMAGE_RE = /^[^/\s]+(?:\/[^:\s@]+)+(?:@sha256:[a-f0-9]{64}|:[^\s@]+)$/;

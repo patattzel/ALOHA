@@ -13,7 +13,7 @@ ALOHA Studio is an independent, [MIT-licensed](LICENSE) Community App for Cloudr
 Add this Community App catalog URL to Cloudron 10+ and install **ALOHA Studio**.
 
 ```text
-https://raw.githubusercontent.com/patattzel/ALOHA/main/CloudronVersions.json
+https://raw.githubusercontent.com/patattzel/aloha-studio/main/CloudronVersions.json
 ```
 
 Each installation hosts **one web app**. You can back up, restore or clone it independently in Cloudron. Open `/_studio` on the app’s domain and sign in with Cloudron to edit it. Visitors use `/`.

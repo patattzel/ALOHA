@@ -10,4 +10,4 @@ Your live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.
 6. Open **Site & Access → CLI Manager** to update individual tools, pin a version or enable automatic updates.
 7. On a phone, swipe inside the terminal to scroll. Tap **Copy** to select text or copy the full buffer. Keep login codes private.
 
-[Kernbox VM checks are optional](https://github.com/patattzel/ALOHA/blob/v0.6.0/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.
+[Kernbox VM checks are optional](https://github.com/patattzel/aloha-studio/blob/v0.6.0/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.

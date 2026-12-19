@@ -33,14 +33,14 @@ test("buildCatalogEntry and mergeCatalog generate valid digest-pinned CloudronVe
     rootDir: ROOT_DIR,
     image: digest,
     revision: sha,
-    repo: "patattzel/ALOHA",
+    repo: "patattzel/aloha-studio",
     publishState: "published"
   });
 
   const catalog = mergeCatalog({ existingCatalog: undefined, version, entry, stable: true });
   validateCatalog(catalog);
   assert.equal(catalog.versions[PKG_VERSION].manifest.dockerImage, digest);
-  assert.equal(catalog.versions[PKG_VERSION].manifest.packageUrl, `https://github.com/patattzel/ALOHA/tree/${sha}`);
+  assert.equal(catalog.versions[PKG_VERSION].manifest.packageUrl, `https://github.com/patattzel/aloha-studio/tree/${sha}`);
   assert.ok(!catalog.versions[PKG_VERSION].manifest.description.startsWith("file://"));
 
   const dir = mkdtempSync(join(tmpdir(), "aloha-cat-"));

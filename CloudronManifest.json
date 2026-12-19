@@ -13,9 +13,9 @@
   "healthCheckPath": "/health",
   "memoryLimit": 1073741824,
   "icon": "logo.png",
-  "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA/main/logo.png",
+  "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/main/logo.png",
   "mediaLinks": [
-    "https://raw.githubusercontent.com/patattzel/ALOHA/main/logo.png"
+    "https://raw.githubusercontent.com/patattzel/aloha-studio/main/logo.png"
   ],
   "addons": {
     "localstorage": {
@@ -48,10 +48,10 @@
     "htmx",
     "agents"
   ],
-  "website": "https://github.com/patattzel/ALOHA",
-  "documentationUrl": "https://github.com/patattzel/ALOHA#readme",
-  "forumUrl": "https://github.com/patattzel/ALOHA/issues",
-  "packageUrl": "https://github.com/patattzel/ALOHA",
+  "website": "https://github.com/patattzel/aloha-studio",
+  "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
+  "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
+  "packageUrl": "https://github.com/patattzel/aloha-studio",
   "packagerName": "patattzel",
   "packagerUrl": "https://github.com/patattzel",
   "contactEmail": "patattzel@users.noreply.github.com"
