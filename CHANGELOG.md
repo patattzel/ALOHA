@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.0] - 2026-12-19
+
+- Compare a draft with the published app in Site & Access → Quality report. Local Firefox checks record six widths, synthetic form and login checks, visual changes, accessibility hints and load timings. Existing apps work without Kernbox.
+- Keep owner notes and automatically observed project context across edits and model changes in Project memory & limits. Set daily AI runs, retry limits and optional protection for existing workflows.
+- Connect MCP clients with a revocable Studio token. Repairs require explicit opt-in and a held live version. Connected AI accounts can still run without a model API key.
+- Isolate preview health from Cloudron restart decisions, keep local redirects in the test sandbox and replace verified SQLite snapshots atomically during a full restore.
+- The first comparison replays the last publication with synthetic data. Reports and images persist in private Studio storage. When an AI account is selected, its provider also receives comparison images. Review static content and back up before updating.
+
 ## [0.6.1] - 2026-12-19
 
 - ALOHA Studio now publishes its Cloudron catalog from https://raw.githubusercontent.com/patattzel/ALOHA-Studio/main/CloudronVersions.json. The app ID is unchanged so existing installations can update in place.

@@ -334,7 +334,7 @@ async function parseErrorBody(res: Response): Promise<{ message: string; details
   return { message: `Request failed with status ${res.status}`, details: null };
 }
 
-async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+export async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
   headers.set("X-Aloha-Studio", "1");

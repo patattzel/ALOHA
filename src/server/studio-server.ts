@@ -1,3 +1,4 @@
+import { mountMcp } from "./mcp.js";
 import { CliManager } from "./agents/cli-manager.js";
 import { STUDIO_VERSION } from "./version.js";
 import crypto from "node:crypto";
@@ -54,6 +55,7 @@ function sanitizeRelativePath(raw: unknown): string {
 }
 
 export interface StudioServerOptions {
+  quality: import("./quality.js").Quality;
   host?: string;
   port?: number;
   webDistDir: string;
@@ -307,11 +309,13 @@ export class StudioServer {
   }
 
   private setupRoutes(): void {
+    mountMcp(this.app, this.options);
     // 1. Cloudron / Docker healthcheck
     this.app.get("/health", async (_req, res) => {
       const launcherOk = await this.options.runtimeBackend.ping().catch(() => false);
       const sockets = await this.options.getOpenRestySocketsHealth();
-      const allOk = launcherOk && sockets.preview && sockets.live;
+      // A broken editor preview must not cause Cloudron to restart a healthy live site.
+      const allOk = launcherOk && sockets.live;
       res.status(allOk ? 200 : 503).json({
         ok: allOk,
         studio: true,
@@ -694,6 +698,26 @@ export class StudioServer {
       } catch (err) {
         res.status(500).json({ error: err instanceof Error ? err.message : String(err) });
       }
+    });
+
+    const quality = this.options.quality;
+    this.app.use("/api/quality", (_req,res,next) => { res.set("Cache-Control","no-store"); next(); });
+    this.app.get("/api/quality", (_req,res) => {
+      res.json({...quality.state(), mcpRepair:Boolean(this.options.eventsDb.getSetting("quality.mcpRepair"))});
+    });
+    this.app.get("/api/quality/report", (_req,res) => { res.json(quality.latest()); });
+    this.app.post("/api/quality", (req,res) => {
+      try {
+        if (this.options.orchestrator.isBusy()) throw Error("Wait for the current check or edit to finish.");
+        quality.save(req.body);
+        res.json(quality.state());
+      } catch(e) { res.status(400).json({error:e instanceof Error ? e.message : "Invalid settings"}); }
+    });
+    this.app.post("/api/quality/mcp", (req,res) => {
+      if (typeof req.body?.enable !== "boolean") return void res.sendStatus(400);
+      const token=quality.rotate(req.body.enable);
+      this.options.eventsDb.setSetting("quality.mcpRepair", Boolean(token) && req.body.allowRepair===true);
+      res.json({token});
     });
 
     this.app.post("/api/tests/run", async (req, res) => {

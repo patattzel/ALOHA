@@ -7,7 +7,8 @@ import { firefox } from "playwright-core";
 const origin = "https://preview.invalid";
 const socketPath = process.argv[2] || "/run/aloha/sockets/preview.sock";
 const writable = /\/(?:checks\/test|sockets\/preview)\.sock$/.test(socketPath);
-const plans = existsSync("ui-checks.json") ? JSON.parse(readFileSync("ui-checks.json", "utf8")) : [{ path: "/" }];
+const manual = existsSync("ui-checks.json");
+const plans = manual ? JSON.parse(readFileSync("ui-checks.json", "utf8")) : [{ path: "/" }];
 if (!Array.isArray(plans) || !plans.length || plans.length > 10) throw Error("Expected 1–10 UI checks");
 
 async function serve(route) {
@@ -43,6 +44,18 @@ async function serve(route) {
     if (value && !["transfer-encoding", "connection", "content-length"].includes(key)) {
       outgoing[key] = Array.isArray(value) ? value.join("\n") : value;
     }
+  }
+  // Playwright intercepts only the first URL in a native redirect chain.
+  // A new same-origin navigation goes through the socket guard again.
+  if (response.statusCode >= 300 && response.statusCode < 400 && outgoing.location) {
+    const target = new URL(outgoing.location, url);
+    if (target.origin === "http://preview.invalid") target.protocol = "https:";
+    if (target.origin !== origin || !request.isNavigationRequest() ||
+        ([307,308].includes(response.statusCode) && request.method() !== "GET")) return route.abort();
+    const headers = { "content-type": "text/html", "cache-control":"no-store" };
+    if (outgoing["set-cookie"]) headers["set-cookie"] = outgoing["set-cookie"];
+    return route.fulfill({ status:200, headers,
+      body:"<!doctype html><script>location.replace(" + JSON.stringify(target.href).replaceAll("<","\\u003c") + ")</script>" });
   }
   await route.fulfill({ status: response.statusCode, headers: outgoing, body: Buffer.concat(chunks) });
 }
@@ -130,19 +143,65 @@ function measureLayout() {
 const widths = [320, 375, 390, 430, 768, 1366];
 const captures = [];
 const visual = process.argv[3] === "--review";
+const pages = [];
+
+const fixtures = width => ({
+  width: String(width), email: "rider-" + width + "@example.invalid",
+  name: "Sam Rivera " + width, member: "member@example.invalid", admin: "admin@example.invalid",
+  password: "Sample-Only-07!"
+});
+// Run in the test sandbox after the homepage has installed the app's schema.
+// Leave registration journeys in control of the first account unless they request fixtures.
+async function seedMembers() {
+  if (!visual || !socketPath.endsWith("/checks/test.sock") ||
+      !existsSync("../scratch/test.db") || !existsSync("app.lua")) return false;
+  if (manual && !/{{(member|admin)}}/.test(JSON.stringify(plans))) return false;
+  if (!manual && !/auth\.mount_routes\s*\(/.test(readFileSync("app.lua", "utf8"))) return false;
+  const { DatabaseSync } = await import("node:sqlite");
+  const { randomBytes, scryptSync } = await import("node:crypto");
+  const db = new DatabaseSync("../scratch/test.db");
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='_aloha_users'").get()) return false;
+    db.exec("PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=2000");
+    for (const role of ["member","admin"]) {
+      const salt = randomBytes(16);
+      const hash = scryptSync(fixtures(390).password, salt, 64).toString("hex");
+      const encoded = ["scrypt",16384,8,1,salt.toString("hex"),hash].join("$");
+      db.prepare("INSERT INTO _aloha_users (email,display_name,role,password_hash,email_verified,created_at) VALUES (?,?,?,?,1,?)")
+        .run(fixtures(390)[role], "Demo " + role, role, encoded, new Date().toISOString());
+    }
+    return true;
+  } finally { db.close(); }
+}
+const members = await seedMembers();
 const browser = await firefox.launch({
   env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: "/tmp" },
   firefoxUserPrefs: { "media.peerconnection.enabled": false }
 });
-const manual = existsSync("ui-checks.json");
 if (!plans.some(p => p.path === "/")) plans.unshift({ path: "/" });
 
+let sampler;
 async function capture(page, width) {
-  if (!visual || captures.length >= 10) return;
+  if (!visual || captures.some(s => s.width === width)) return;
   for (const quality of [55, 28, 12]) {
     const image = await page.screenshot({ type: "jpeg", quality, animations: "disabled" });
     if (image.length <= 67000) {
-      captures.push({ width, data: image.toString("base64") });
+      const data = image.toString("base64");
+      // Decode the actual screenshot in a clean page, separate from the app.
+      sampler ??= await browser.newPage();
+      {
+        const pixels = await sampler.evaluate(async jpeg => {
+          const buffer = Uint8Array.from(atob(jpeg), c => c.charCodeAt(0));
+          const bitmap = await createImageBitmap(new Blob([buffer], { type: "image/jpeg" }));
+          const canvas = document.createElement("canvas");
+          canvas.width = canvas.height = 32;
+          const ctx = canvas.getContext("2d");
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(bitmap, 0, 0, 32, 32);
+          return btoa(String.fromCharCode(...ctx.getImageData(0,0,32,32).data.filter((_, i) => i % 4 !== 3)));
+        }, data);
+        captures.push({ width, data, pixels });
+      }
       return;
     }
   }
@@ -156,22 +215,47 @@ async function audit(width, plan, discover) {
     reducedMotion: "reduce", serviceWorkers: "block", acceptDownloads: false
   });
   const failures = new Set();
+  const warnings = new Set();
+  const metrics = {width, path:plan.path.slice(0,120), ms:0, bytes:0, warnings:[], controls:0, steps:0, fields:0};
+  pages.push(metrics);
+  let page;
   try {
     await context.routeWebSocket("**/*", ws => ws.close());
     await context.route("**/*", route => serve(route).catch(() => route.abort().catch(() => {})));
-    const page = await context.newPage();
+    page = await context.newPage();
     page.setDefaultTimeout(4000);
     page.on("pageerror", err => failures.add(err.name));
     page.on("requestfailed", req => failures.add("Failed " + req.resourceType()));
     page.on("response", res => {
       if (res.status() >= 400) failures.add(res.status() + " " + res.request().resourceType());
     });
+    const start = Date.now();
     const response = await page.goto(origin + plan.path);
+    await page.waitForLoadState("load");
+    metrics.ms = Date.now() - start;
+    if (metrics.ms > 2000) warnings.add("Load above 2 seconds");
+    const audit = await page.evaluate(() => {
+      const issues = [];
+      if (!document.title.trim()) issues.push("Missing page title");
+      if (!document.documentElement.lang) issues.push("Missing document language");
+      if (document.querySelector("img:not([alt])")) issues.push("Image without alt text");
+      const controls = [...document.querySelectorAll("a[href],button,input:not([type=hidden]),select,textarea,[role=button]")].filter(el=>el.checkVisibility());
+      if (controls.some(el=>!(el.textContent.trim() || el.labels?.length || el.getAttribute("aria-label") ||
+          el.getAttribute("aria-labelledby") || el.title || el.querySelector("img[alt]") || el.matches("input[type=submit]"))))
+        issues.push("Check control names or labels");
+      return {issues, controls:controls.length, bytes:performance.getEntriesByType("resource")
+        .concat(performance.getEntriesByType("navigation")).reduce((total,r)=>total+r.decodedBodySize,0)};
+    });
+    metrics.bytes = audit.bytes;
+    metrics.controls = audit.controls;
+    if (audit.bytes > 2*1024*1024) warnings.add("Page exceeds 2 MiB");
+    audit.issues.forEach(issue=>warnings.add(issue));
     if (!response?.ok()) throw Error("Page did not load");
     const inspect = async () => {
       await page.evaluate(() => document.fonts.ready.then(() => true));
       const layout = await page.evaluate(measureLayout);
       for (const message of layout.errors) failures.add(message);
+      if (layout.small.length) warnings.add("Consider 44px targets for " + layout.small.join(", "));
       if (layout.small.length) console.log("Consider 44px targets", width, layout.small.join(", "));
     };
     await inspect();
@@ -183,30 +267,31 @@ async function audit(width, plan, discover) {
       else await el.click();
     };
     for (const step of steps) {
-      const expand = value => value.replaceAll("{{width}}", String(width));
+      const expand = value => value.replace(/{{(width|email|password|member|admin|name)}}/g, (_,k) => fixtures(width)[k]);
+      metrics.steps++;
       if (step.fill) await page.locator(step.fill).fill(expand(step.value));
       else if (step.click) await click(step.click);
       else if (step.visible) await page.locator(step.visible).first().waitFor({ state: "visible" });
       else if (step.text) await page.getByText(expand(step.text)).first().waitFor({ state: "visible" });
       else throw Error("Unknown UI step");
     }
-    if (plan.click) await click(plan.click);
+    if (plan.click) { metrics.steps++; await click(plan.click); }
     await page.locator(plan.visible || "body").first().waitFor({ state: "visible" });
     if (plan.text) await page.getByText(plan.text).first().waitFor({ state: "visible" });
     if (steps.length || plan.click) await page.waitForLoadState("networkidle");
     else await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
     await inspect();
-    if ((plan.path === "/" && !captures.some(s => s.width === width)) ||
-        (width === 390 && captures.length < 7)) await capture(page, width);
+    if (plan.path === "/") await capture(page, width);
 
-    // Exercise ordinary text fields with synthetic values. Only explicit plans
-    // submit forms. These contexts have no Studio cookies or live services.
+    // The only automatic submission uses a disposable standard login.
+    // These contexts have no Studio cookies or live services.
     if (!manual && writable) {
       const fields = page.locator('form input:is(:not([type]),[type=text],[type=search],[type=email]):visible:enabled:not([readonly]),form textarea:visible:enabled:not([readonly])');
       const n = Math.min(3, await fields.count());
       for (let i = 0; i < n; i++) {
         const field = fields.nth(i);
-        const value = (await field.getAttribute("type")) === "email" ? "test@example.invalid" : "Example";
+        metrics.fields++;
+        const value = (await field.getAttribute("type")) === "email" ? fixtures(width).email : fixtures(width).name;
         await field.fill(value);
         if (!await field.inputValue()) failures.add("Form field did not accept input");
       }
@@ -220,6 +305,15 @@ async function audit(width, plan, discover) {
         await inspect();
       }
     }
+    if (!manual && members && plan.path === "/login" && width === 390 &&
+        await page.locator('form[action="/login"] #login-email').count()) {
+      await page.fill("#login-email", fixtures(width).member);
+      await page.fill("#login-password", fixtures(width).password);
+      await click('form[action="/login"] button[type="submit"]');
+      await page.waitForURL(url => url.pathname !== "/login");
+      metrics.steps += 3;
+      await inspect();
+    }
     if (failures.size) throw Error([...failures].join(", "));
     console.log("PASS", width, plan.path);
     if (discover) return await page.evaluate(() => [...new Set(
@@ -231,8 +325,10 @@ async function audit(width, plan, discover) {
     )].slice(0, 3));
     return [];
   } catch (error) {
+    if (page) await capture(page, width).catch(() => {});
     throw Error(width + "px " + plan.path + " " + error.message.slice(0, 850));
   } finally {
+    metrics.warnings = [...warnings];
     await context.close();
   }
 }
@@ -241,13 +337,15 @@ try {
     const queue = [...plans];
     for (const plan of queue) {
       const links = await audit(width, plan, !manual && plan.path === "/");
+      if (!manual && members && width === 390 && plan.path === "/" && !links.includes("/login")) links.push("/login");
       for (const path of links) queue.push({ path });
     }
   }
-  if (visual) console.log("ALOHA_IMAGES=" + JSON.stringify(captures));
+
 } catch (err) {
   console.error(err.message);
   process.exitCode = 1;
 } finally {
+  if (visual) console.log("ALOHA_EVIDENCE=" + JSON.stringify({ images: captures, pages }));
   await browser.close();
 }

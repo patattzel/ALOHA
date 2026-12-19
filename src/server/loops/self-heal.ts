@@ -137,11 +137,14 @@ export class SelfHealService {
     rolledBackToSha: string | null;
     health: HealthStatus;
   }> {
-    if (!input.allowErrorTest && input.route.startsWith("/__errortest/")) {
+    // Browsers probe optional icons even on sites with no matching Lapis route.
+    // A missing icon should never start a paid repair or trigger rollback.
+    const iconProbe = input.source !== "drill" && /^\/(?:favicon\.ico|apple-touch-icon(?:-precomposed)?\.png)$/.test(input.route);
+    if (iconProbe || (!input.allowErrorTest && input.route.startsWith("/__errortest/"))) {
       return {
         event: {
           id: "ignored",
-          fingerprint: "errortest",
+          fingerprint: iconProbe ? "icon-probe" : "errortest",
           source: input.source,
           route: input.route,
           statusCode: input.statusCode,

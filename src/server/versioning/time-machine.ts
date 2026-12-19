@@ -8,6 +8,7 @@ import {
   lstatSync,
   mkdirSync,
   readdirSync,
+  renameSync,
   readFileSync,
   rmSync,
   statSync,
@@ -57,7 +58,9 @@ export interface TimeMachineOptions {
   vendorDir: string;
   luaSdkDir: string;
   maxSnapshots?: number;
-  checkRelease?: (tree: string) => Promise<void>;
+  checkRelease?: (dir: string, tree: string) => Promise<void>;
+  onRejected?: (tree: string, reason: string) => void;
+  onCheckedSave?: (dir: string, sha: string, subject: string) => void;
   heldCommit?: () => string | null;
   activateRelease?: (tree: string, sha: string, hold?: boolean) => Promise<void>;
 }
@@ -287,7 +290,9 @@ export class TimeMachine {
     this.ensureRepoGitConfig();
     const gate = await validateAppDirectory(this.options.appRepoDir, { safeMode: opts.safeMode });
     if (!gate.passed) {
-      throw new LuaGateBlockedError("Security & syntax gate blocked save", gate);
+      const error = new LuaGateBlockedError("Security & syntax gate blocked save", gate);
+      this.options.onRejected?.("draft",error.message);
+      throw error;
     }
 
     const tree = await this.stageTree();
@@ -314,6 +319,7 @@ export class TimeMachine {
         await this.activate(dir, sha);
       }
 
+      this.options.onCheckedSave?.(dir, sha, opts.subject);
       const createdAt = new Date().toISOString();
       return {
         sha,
@@ -344,7 +350,7 @@ export class TimeMachine {
 
   private async checkDraft(tree: string, dir: string) {
     try {
-      await this.options.checkRelease?.(dir);
+      await this.options.checkRelease?.(dir, tree);
     } finally {
       // A terminal may write while a VM is running. Never repair or roll back a different draft.
       if (tree !== await this.stageTree()) throw new WorkspaceChanged();
@@ -366,7 +372,7 @@ export class TimeMachine {
 
     const tree = await this.git(["rev-parse", targetSha + "^{tree}"]);
     await this.withTree(tree, safeMode, async (dir) => {
-      await this.options.checkRelease?.(dir);
+      await this.options.checkRelease?.(dir, tree);
       await this.activate(dir, targetSha, hold);
     });
     return targetSha;
@@ -409,6 +415,9 @@ export class TimeMachine {
       }
 
       return await work(tmpDir);
+    } catch (err) {
+      if (err instanceof LuaGateBlockedError || err instanceof WorkspaceChanged) this.options.onRejected?.(targetSha,err.message);
+      throw err;
     } finally {
       this.checking = false;
       rmSync(tmpDir, { recursive: true, force: true });
@@ -534,16 +543,20 @@ export class TimeMachine {
         const integrity = await execFileAsync("sqlite3", [tmpRestoreDb, "PRAGMA integrity_check;"], {
           timeout: 15_000
         });
-        if (!integrity.stdout.trim().toLowerCase().includes("ok")) {
+        if (integrity.stdout.trim().toLowerCase() !== "ok") {
           throw new Error("SQLite snapshot failed integrity check");
         }
         if (opts.beforeDatabaseSwap) {
           await opts.beforeDatabaseSwap();
         }
+        // Checkpoint the old WAL before replacing the file. A failed rename must
+        // leave a complete database behind, even when storage is exhausted.
+        const checkpoint = await execFileAsync("sqlite3", [this.options.appDbPath, "PRAGMA wal_checkpoint(TRUNCATE);"], { timeout: 15000 });
+        if (!checkpoint.stdout.trim().startsWith("0|")) throw Error("Live database is busy");
+        chmodSync(tmpRestoreDb, 0o660);
         rmSync(`${this.options.appDbPath}-wal`, { force: true });
         rmSync(`${this.options.appDbPath}-shm`, { force: true });
-        cpSync(tmpRestoreDb, this.options.appDbPath);
-        chmodSync(this.options.appDbPath, 0o660);
+        renameSync(tmpRestoreDb, this.options.appDbPath);
       } finally {
         rmSync(tmpRestoreDb, { force: true });
       }

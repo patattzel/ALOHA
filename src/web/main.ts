@@ -1,3 +1,4 @@
+import { mountQuality, panels } from "./quality.js";
 import { mountCliManager } from "./cli-manager.js";
 import type { CliId } from "../shared/types.js";
 import { AI_ACCOUNTS, isAiAccount, type AiAccount } from "../shared/ai-accounts.js";
@@ -4121,6 +4122,7 @@ function renderShareAiTab(main: HTMLElement): void {
           <output role="status"></output>
           <div data-tools></div>
         </details>
+        ${panels}
         <!-- 1. Site Access & Publishing -->
         <section class="card card-pad" style="display:flex;flex-direction:column;gap:16px;">
           <div>
@@ -4178,7 +4180,7 @@ function renderShareAiTab(main: HTMLElement): void {
             <strong>Release checks</strong>
             <p>Firefox checks every draft at 320, 375, 390, 430, 768 and 1366 px using fresh SQLite data. Add ui-checks.json for specific user journeys. ${b.kernboxEnabled ? "Kernbox also checks Lua and SQLite." : "No Kernbox required."}</p>
             <p>${config.agentConfig.accountAdapter ? "Your signed-in AI reviews test screenshots. Account limits apply." : "Connect an AI account for screenshot review. AI repairs can incur costs."}
-            ${config.liveHeld ? "Live version held. Repairs stay in preview." : "Instant Live publishes successful repairs automatically."}</p>
+            ${config.liveHeld || config.publishMode === "safe" ? "Repairs stay in preview." : "Instant Live publishes successful repairs automatically."}</p>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
               <button type="button" class="btn btn-secondary" data-check="test">Test draft</button>
               <button type="button" class="btn btn-secondary" data-check="repair">Test and repair with AI</button>
@@ -4298,6 +4300,7 @@ function renderShareAiTab(main: HTMLElement): void {
     </div>
   `;
 
+  const showReport = mountQuality(main, escapeHtml);
   mountCliManager(main.querySelector<HTMLDetailsElement>("#cli-manager")!, tools => { b.cliTools = tools; });
   main.querySelector("#ai-account")?.addEventListener("change", event => {
     const id = (event.target as HTMLSelectElement).value;
@@ -4389,6 +4392,11 @@ function renderShareAiTab(main: HTMLElement): void {
       addToast("Checks failed. See activity for details.", "danger");
     } finally {
       checkButtons.forEach(el => el.disabled = false);
+      if (status.isConnected) showReport();
+      else {
+        const panel=document.querySelector<HTMLDetailsElement>("#quality-report");
+        if(panel) { panel.open=true; panel.scrollIntoView({block:"start"}); }
+      }
     }
   }));
 

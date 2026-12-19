@@ -6,6 +6,7 @@ Each installation hosts one app, such as a volunteer sign-up page, a member port
 
 - **Build with AI.** Start with a blank page or a starter. Ask for changes in plain language or edit the code yourself.
 - **Test before publishing.** Studio checks phone and desktop layouts in Firefox with separate test data. Ask the AI to review the results and fix issues. Kernbox is optional.
+- **Compare changes.** See before and after screenshots, check user journeys and keep project decisions across AI sessions. Optional MCP access lets a trusted client run checks and read the report.
 - **Choose what stays live.** Publish when ready, enable automatic publishing after checks pass or hold a working version while you make bigger changes.
 
 ### Choose your AI

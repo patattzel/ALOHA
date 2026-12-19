@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Quality } from "../src/server/quality.js";
 import { firefox } from "playwright-core";
 import { accountStatus, buildCliInvocation } from "../src/server/agents/cli-adapters.js";
 import { reviewScreenshots } from "../src/server/agents/visual-review.js";
@@ -50,6 +51,7 @@ if echo "$@" | grep -q -- '--image'; then
   echo '{"type":"item.completed","item":{"type":"agent_message","text":"PASS"}}'
   exit 0
 fi
+echo "$@" | grep -q 'Keep midnight blue'
 if [ -f "$HOME/needs-layout" ]; then
   echo "$@" | grep -q 'Navigation crowded at 320px'
   echo '<h1>Responsive header</h1>' > views/index.etlua
@@ -90,6 +92,9 @@ test("ChatGPT session runs edits and retries with no proxy token, then fails clo
   const platform = await createAlohaPlatform({ dataDir: root, runDir: join(root, "run"), devAuth: true, studioPort: 0, livePort: 0 });
   try {
     const cfg = platform.eventsDb.getSiteConfig()!;
+    const quality = new Quality(platform.eventsDb);
+    const settings = quality.preferences();
+    quality.save({...settings, notes:{...settings.notes, DESIGN:"Keep midnight blue"}});
     cfg.dailyBudgetUsd = 0;
     cfg.publishMode = "turbo";
     cfg.agentConfig.accountAdapter = "codex";
@@ -105,6 +110,9 @@ test("ChatGPT session runs edits and retries with no proxy token, then fails clo
     assert.equal(done.summary, "Updated from account");
     assert.equal(done.checkpoint?.agent, "codex");
     assert.equal(done.costUsd, 0);
+    assert.equal(quality.state().calls,3);
+    assert.equal(quality.latest()?.images.length,6);
+    assert.equal(quality.latest()?.before.length,6);
     assert.match(await (await fetch(platform.liveUrl)).text(), /Repaired using account/);
     assert.equal(existsSync(join(root, "app/repo/login")), false);
     writeFileSync(join(home, "needs-layout"), "1");

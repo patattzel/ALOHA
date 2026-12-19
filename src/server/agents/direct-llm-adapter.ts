@@ -29,7 +29,7 @@ function listContextFiles(appRepoDir: string): Array<{ path: string; content: st
       } else if (
         st.isFile() &&
         st.size < 40_000 &&
-        (entry === "ui-checks.json" || entry === "kernbox.sql" || /\.(lua|etlua|css|md)$/i.test(entry))
+        (entry === "project-notes.json" || entry === "ui-checks.json" || entry === "kernbox.sql" || /\.(lua|etlua|css|md)$/i.test(entry))
       ) {
         const rel = relative(appRepoDir, full).replace(/\\/g, "/");
         out.push({ path: rel, content: readFileSync(full, "utf8") });

@@ -29,6 +29,12 @@ Each installation hosts **one web app**. You can back up, restore or clone it in
 4. Choose **Site & Access → Test draft** to check the app. Use **Test and repair with AI** to ask the agent to fix problems. Keep personal information out of test pages because an external AI provider may receive code and screenshots.
 5. In **Safe Preview**, choose **Publish** when you’re ready. **Instant Live** (Turbo) publishes automatically after checks pass. If a check fails, the previous version stays live.
 
+## Quality reports, project memory and MCP
+
+Open **Site & Access** after a draft check. **Quality report** compares the candidate with a replay of the live code using disposable data. **Project memory & limits** stores owner instructions separately from automatic observations. Studio includes this context in managed AI runs across model changes. Choose **Connect an MCP client** for optional token-based access.
+
+Read the [setup and privacy guide](docs/quality.md) and the [v0.7 stability audit](docs/stability-audit-0.7.md) before enabling automated repairs.
+
 ## Check an existing site before publication
 
 Choose **History → Hold live version** before a larger change, especially if you use Instant Live. You can keep working in the preview and run **Site & Access → Test and repair with AI** while visitors use the held version.
