@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.6.1] - 2026-12-19
+
+- ALOHA Studio now publishes its Cloudron catalog from https://raw.githubusercontent.com/patattzel/ALOHA-Studio/main/CloudronVersions.json. The app ID is unchanged so existing installations can update in place.
+- The Cloudron listing and setup guide now explain AI account sign-in, draft testing and how to keep a version live while editing. Documentation, source and logo links use the renamed repository.
+
 ## [0.6.0] - 2026-12-17
 
 - Swipe vertically in the workspace and sign-in terminals on touch screens. Tap Copy to read a snapshot, select individual passages or copy all buffered text.
