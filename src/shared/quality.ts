@@ -26,7 +26,14 @@ export interface Evidence {
   images: Capture[];
   pages: PageResult[];
 }
+export interface CheckStatus {
+  phase: "idle" | "running" | "stale" | "passed" | "failed";
+  date?: string;
+  detail?: string;
+  repairable?: boolean;
+}
 export interface Report extends Evidence {
+  repairable?: boolean;
   tree: string;
   date: string;
   passed: boolean;

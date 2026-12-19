@@ -225,7 +225,7 @@ export class Quality {
     if (enforce && regressions.size && this.preferences().protectFlows)
       throw new CheckFailure("Protected workflows changed. " + [...regressions].join(". ").slice(0, 500));
   }
-  finish(report: Report, passed: boolean, summary: string) {
-    this.db.setSetting("quality.report", { ...report, passed, summary: summary.slice(0, 3500) });
+  finish(report: Report, passed: boolean, summary: string, repairable = false) {
+    this.db.setSetting("quality.report", { ...report, passed, repairable, summary: summary.slice(0, 3500) });
   }
 }

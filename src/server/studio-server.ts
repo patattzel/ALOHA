@@ -705,6 +705,21 @@ export class StudioServer {
     this.app.get("/api/quality", (_req,res) => {
       res.json({...quality.state(), mcpRepair:Boolean(this.options.eventsDb.getSetting("quality.mcpRepair"))});
     });
+    this.app.get("/api/quality/status", async (_req, res) => {
+      const tm = this.options.timeMachine;
+      if (tm.isChecking || this.options.orchestrator.getActiveRunId()) return res.json({ phase: "running" });
+      const report = quality.latest();
+      if (!report) return res.json({ phase: "idle" });
+      const date = report.date;
+      if (report.tree !== "draft" && !await tm.matchesReport(report.tree)) {
+        return res.json({ phase: "stale", date });
+      }
+      return res.json({
+        phase: report.passed ? "passed" : "failed", date,
+        detail: report.passed ? undefined : report.summary.slice(0, 220),
+        repairable: !report.passed && report.repairable && quality.preferences().repairLimit > 0
+      });
+    });
     this.app.get("/api/quality/report", (_req,res) => { res.json(quality.latest()); });
     this.app.post("/api/quality", (req,res) => {
       try {
@@ -722,7 +737,7 @@ export class StudioServer {
 
     this.app.post("/api/tests/run", async (req, res) => {
       try {
-        const summary = await this.options.orchestrator.testDraft(req.body?.repair === true);
+        const summary = await this.options.orchestrator.testDraft(req.body?.repair === true, false, req.body?.expectedReport);
         res.json({ ok: true, summary });
       } catch (err) {
         res.status(422).json({ error: err instanceof Error ? err.message : "Release checks failed" });

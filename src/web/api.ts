@@ -270,6 +270,7 @@ export interface SkillSummary {
 export type StudioWsConnectionState = "connecting" | "open" | "closed";
 
 export type StudioWsEvent =
+  | { type: "checks_changed" }
   | { type: "health"; health: HealthStatus }
   | { type: "card"; card: ActivityCard }
   | { type: "chat"; message: ChatMessageRecord }
@@ -410,8 +411,8 @@ export const studioApi = {
     });
   },
 
-  async testDraft(repair: boolean): Promise<{ summary: string }> {
-    return requestJson("/api/tests/run", { method: "POST", body: JSON.stringify({ repair }) });
+  async testDraft(repair: boolean, expectedReport?: string): Promise<{ summary: string }> {
+    return requestJson("/api/tests/run", { method: "POST", body: JSON.stringify({ repair, expectedReport }) });
   },
 
   async publish(sha?: string, hold?: boolean, expectedLiveSha?: string): Promise<PublishResponse> {
@@ -796,6 +797,8 @@ function normalizeWsEvent(raw: unknown): StudioWsEvent | null {
   const payload = isRecord(raw.payload) ? raw.payload : isRecord(raw.data) ? raw.data : raw;
 
   switch (raw.type) {
+    case "checks_changed":
+      return { type: "checks_changed" };
     case "health":
       return { type: "health", health: (raw.health ?? payload.health ?? payload) as HealthStatus };
     case "card":

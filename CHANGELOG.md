@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0] - 2026-12-19
+
+- Test a draft next to Publish and open the report beside your terminal. On phones, switch between Terminal, Preview and Tests at the bottom of the workspace.
+- Studio checks AI and terminal edits automatically, including changes that arrive during another check. A broken preview can still produce a diagnostic. Failed checks leave your public site online.
+- Choose Fix with AI for a failing draft. Studio checks the repair again and respects Safe Preview and live holds. Automatic terminal repairs now require an explicit opt-in in Site & Access, independent of runtime self-healing. Re-enable them there if needed.
+- Compare Live and Draft screenshots on your phone. Connected AI providers may receive test screenshots and consume account quota. Local browser tests need neither Kernbox nor a model API key.
+
 ## [0.7.0] - 2026-12-19
 
 - Compare a draft with the published app in Site & Access → Quality report. Local Firefox checks record six widths, synthetic form and login checks, visual changes, accessibility hints and load timings. Existing apps work without Kernbox.

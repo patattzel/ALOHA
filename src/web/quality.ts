@@ -2,10 +2,6 @@ import { topics, type Report, type ProjectState, type Notes } from "../shared/qu
 import { requestJson } from "./api.js";
 
 export const panels = `
-<details class="card card-pad qa" id="quality-report">
-  <summary class="card-title">Quality report</summary>
-  <div data-results aria-live="polite"></div>
-</details>
 <details class="card card-pad qa" id="project-memory">
   <summary class="card-title">Project memory &amp; limits</summary>
   <div data-memory></div>
@@ -23,12 +19,12 @@ function message(e: unknown) {
   return e instanceof Error ? e.message : "Could not load quality information";
 }
 
-function renderReport(root: HTMLElement, r: Report, esc: Escape) {
+export function renderReport(root: HTMLElement, r: Report, esc: Escape) {
   const choices = r.images.map((i) => i.width);
   root.innerHTML = `
     <header><strong class="${r.passed ? "qa-pass" : "qa-fail"}">${r.passed ? "Checks passed" : "Checks failed"}</strong>
       <span>${esc(new Date(r.date).toLocaleString())} · ${esc(r.tree.slice(0, 7))}</span></header>
-    ${!r.passed ? `<p class="qa-fail">${esc(r.summary)}</p>` : ""}
+    ${!r.passed ? `<details><summary>Technical details</summary><pre>${esc(r.summary)}</pre></details>` : ""}
     <div class="qa-stats">
       <span><b>${r.pages.length}</b>Page checks</span>
       <span><b>${r.pages.reduce((n, p) => n + p.steps + p.fields, 0)}</b>Interactions</span>
@@ -59,8 +55,16 @@ function renderReport(root: HTMLElement, r: Report, esc: Escape) {
       const name = i ? "Checked draft" : "Live baseline · " + esc(r.comparedTo.slice(0, 7));
       return `<figure><figcaption>${name}</figcaption><img alt="${name} at ${width}px" src="data:image/jpeg;base64,${img.data}"></figure>`;
     });
-    comparison.innerHTML = `<div class="qa-images">${images.join("")}</div>
+    const toggle = images.every(Boolean) ? `<div class="qa-toggle" aria-label="Compare screenshots">
+      <button type="button" aria-pressed="false">Live</button>
+      <button type="button" aria-pressed="true">Draft</button></div>` : "";
+    comparison.innerHTML = `${toggle}<div class="qa-images">${images.join("")}</div>
       <p>${delta ? delta.changed + "% visual change · " : ""}${width}px · Synthetic data</p>`;
+    const buttons = comparison.querySelectorAll<HTMLButtonElement>(".qa-toggle button");
+    buttons.forEach((button, index) => button.onclick = () => {
+      comparison.classList.toggle("show-live", index === 0);
+      buttons.forEach(b => b.setAttribute("aria-pressed", String(b === button)));
+    });
     root
       .querySelectorAll<HTMLButtonElement>("[data-width]")
       .forEach((b) => b.setAttribute("aria-pressed", String(Number(b.dataset.width) === width)));
@@ -68,7 +72,8 @@ function renderReport(root: HTMLElement, r: Report, esc: Escape) {
   root
     .querySelectorAll<HTMLButtonElement>("[data-width]")
     .forEach((b) => (b.onclick = () => draw(Number(b.dataset.width))));
-  draw(choices.includes(390) ? 390 : choices[0]);
+  const failingWidth = !r.passed && Number(r.summary.match(/(\d+)px/)?.[1]);
+  draw(failingWidth && choices.includes(failingWidth) ? failingWidth : choices.includes(390) ? 390 : choices[0]);
   root.querySelector<HTMLButtonElement>("[data-download]")!.onclick = () => {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([JSON.stringify(r, null, 2)], { type: "application/json" }));
@@ -80,21 +85,6 @@ function renderReport(root: HTMLElement, r: Report, esc: Escape) {
 
 export function mountQuality(parent: HTMLElement, esc: Escape) {
   const details = (id: string) => parent.querySelector<HTMLDetailsElement>("#" + id)!;
-  const results = parent.querySelector<HTMLElement>("[data-results]")!;
-  async function report() {
-    results.textContent = "Loading report…";
-    try {
-      const value = await requestJson<Report | null>(base + "/report");
-      if (!value) results.textContent = "Choose Test draft under Release checks to create your first report.";
-      else renderReport(results, value, esc);
-    } catch (e) {
-      results.textContent = message(e);
-    }
-  }
-  const reportPanel = details("quality-report");
-  reportPanel.ontoggle = () => {
-    if (reportPanel.open) void report();
-  };
   const memory = details("project-memory");
   const editor = parent.querySelector<HTMLElement>("[data-memory]")!;
   memory.ontoggle = async () => {
@@ -190,10 +180,5 @@ export function mountQuality(parent: HTMLElement, esc: Escape) {
     } catch (e) {
       access.textContent = message(e);
     }
-  };
-  return () => {
-    if (reportPanel.open) void report();
-    else reportPanel.open = true;
-    reportPanel.scrollIntoView({ block: "start" });
   };
 }

@@ -218,3 +218,49 @@ require("readline").createInterface({input:process.stdin}).on("line", line => {
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("Workspace checks CLI edits, offers repair, and retests without publishing", {
+  skip: !existsSync("dist/web/index.html")
+}, async () => {
+  const { root, home } = setup();
+  const platform = await createAlohaPlatform({
+    dataDir: root, runDir: join(root, "run"), devAuth: true, studioPort: 0, livePort: 0
+  });
+  const browser = await firefox.launch();
+  try {
+    const config = platform.eventsDb.getSiteConfig()!;
+    const qa = new Quality(platform.eventsDb);
+    const settings = qa.preferences();
+    qa.save({ ...settings, notes: { ...settings.notes, DESIGN: "Keep midnight blue" } });
+    config.agentConfig.accountAdapter = "codex";
+    config.agentConfig.autoReviewEnabled = false;
+    platform.eventsDb.saveSiteConfig({ ...config, onboarded: true, liveHeld: true, publishMode: "turbo" });
+    writeFileSync(join(home, "login"), "Logged in using ChatGPT");
+    writeFileSync(join(home, "needs-layout"), "1");
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
+    const url = platform.studioUrl;
+    await page.request.post(url + "/auth/dev-login", { data: { username: "owner" } });
+    await page.goto(url + "/_studio/");
+    await page.waitForSelector("#mob-btn-tests");
+    const view = join(platform.timeMachine.options.appRepoDir, "views/index.etlua");
+    writeFileSync(view, "<h1>CLI draft</h1>");
+    await page.waitForSelector('#mob-btn-tests[data-phase="running"]', { timeout: 30000 });
+    await page.waitForSelector('#mob-btn-tests[data-phase="failed"]', { timeout: 90000 });
+    await page.tap("#mob-btn-tests");
+    await page.waitForSelector("#quality-report .qa-fail");
+    assert.match(await page.locator(".tests-summary").innerText(), /Navigation crowded/);
+    assert.equal(qa.state().calls, 1);
+    await page.tap('#quality-report [data-check="repair"]');
+    await page.waitForSelector("#quality-report .qa-pass", { timeout: 120000 });
+    assert.equal(await page.locator('[data-check="repair"]').count(), 0);
+    assert.match(readFileSync(view, "utf8"), /Responsive header/);
+    assert.equal(qa.latest()?.images.length, 6);
+    assert.equal(qa.state().calls, 3, "one review, one repair and one retest");
+    assert.equal(platform.eventsDb.getSiteConfig()?.publishedCommitSha, config.publishedCommitSha);
+    assert.doesNotMatch(await (await fetch(platform.liveUrl)).text(), /Responsive header/);
+  } finally {
+    await browser.close();
+    await platform.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
