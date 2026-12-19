@@ -9,11 +9,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/patattzel/aloha-studio.git"
+    "url": "git+https://github.com/patattzel/ALOHA-Studio.git"
   },
-  "homepage": "https://github.com/patattzel/aloha-studio#readme",
+  "homepage": "https://github.com/patattzel/ALOHA-Studio#readme",
   "bugs": {
-    "url": "https://github.com/patattzel/aloha-studio/issues"
+    "url": "https://github.com/patattzel/ALOHA-Studio/issues"
   },
   "scripts": {
     "dev:server": "tsx watch src/server/index.ts",

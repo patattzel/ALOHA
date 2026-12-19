@@ -12,4 +12,4 @@ Each installation hosts one app, such as a volunteer sign-up page, a member port
 
 Sign in with a supported ChatGPT, Claude or Google account without a model API key, or connect a provider API or Ollama. External providers may receive code and test screenshots. Their usage limits and charges apply.
 
-This experimental Cloudron 10+ Community App is inspired by André Staltz’s [ALOHA Stack](https://staltz.com/aloha-stack.html). [Source code and setup guide](https://github.com/patattzel/aloha-studio#readme)
+This experimental Cloudron 10+ Community App is inspired by André Staltz’s [ALOHA Stack](https://staltz.com/aloha-stack.html). [Source code and setup guide](https://github.com/patattzel/ALOHA-Studio#readme)

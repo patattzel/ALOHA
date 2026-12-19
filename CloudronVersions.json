@@ -24,9 +24,9 @@
         },
         "healthCheckPath": "/health",
         "memoryLimit": 1073741824,
-        "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/998a2c04daa11591c29ffb3e80d80d25601b3c52/logo.png",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/998a2c04daa11591c29ffb3e80d80d25601b3c52/logo.png",
         "mediaLinks": [
-          "https://raw.githubusercontent.com/patattzel/aloha-studio/998a2c04daa11591c29ffb3e80d80d25601b3c52/logo.png"
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/998a2c04daa11591c29ffb3e80d80d25601b3c52/logo.png"
         ],
         "addons": {
           "localstorage": {
@@ -59,10 +59,10 @@
           "htmx",
           "agents"
         ],
-        "website": "https://github.com/patattzel/aloha-studio",
-        "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
-        "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
-        "packageUrl": "https://github.com/patattzel/aloha-studio/tree/998a2c04daa11591c29ffb3e80d80d25601b3c52",
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://github.com/patattzel/ALOHA-Studio#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/998a2c04daa11591c29ffb3e80d80d25601b3c52",
         "packagerName": "patattzel",
         "packagerUrl": "https://github.com/patattzel",
         "contactEmail": "patattzel@users.noreply.github.com",
@@ -95,9 +95,9 @@
         },
         "healthCheckPath": "/health",
         "memoryLimit": 1073741824,
-        "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/2bf813328d18c10f1b82f59fa5291787e2b7eb9d/logo.png",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/2bf813328d18c10f1b82f59fa5291787e2b7eb9d/logo.png",
         "mediaLinks": [
-          "https://raw.githubusercontent.com/patattzel/aloha-studio/2bf813328d18c10f1b82f59fa5291787e2b7eb9d/logo.png"
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/2bf813328d18c10f1b82f59fa5291787e2b7eb9d/logo.png"
         ],
         "addons": {
           "localstorage": {
@@ -130,10 +130,10 @@
           "htmx",
           "agents"
         ],
-        "website": "https://github.com/patattzel/aloha-studio",
-        "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
-        "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
-        "packageUrl": "https://github.com/patattzel/aloha-studio/tree/2bf813328d18c10f1b82f59fa5291787e2b7eb9d",
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://github.com/patattzel/ALOHA-Studio#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/2bf813328d18c10f1b82f59fa5291787e2b7eb9d",
         "packagerName": "patattzel",
         "packagerUrl": "https://github.com/patattzel",
         "contactEmail": "patattzel@users.noreply.github.com",
@@ -166,9 +166,9 @@
         },
         "healthCheckPath": "/health",
         "memoryLimit": 1073741824,
-        "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/da60e629a9d16565c4f21e06b3d92051a2228f9c/logo.png",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/da60e629a9d16565c4f21e06b3d92051a2228f9c/logo.png",
         "mediaLinks": [
-          "https://raw.githubusercontent.com/patattzel/aloha-studio/da60e629a9d16565c4f21e06b3d92051a2228f9c/logo.png"
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/da60e629a9d16565c4f21e06b3d92051a2228f9c/logo.png"
         ],
         "addons": {
           "localstorage": {
@@ -201,10 +201,10 @@
           "htmx",
           "agents"
         ],
-        "website": "https://github.com/patattzel/aloha-studio",
-        "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
-        "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
-        "packageUrl": "https://github.com/patattzel/aloha-studio/tree/da60e629a9d16565c4f21e06b3d92051a2228f9c",
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://github.com/patattzel/ALOHA-Studio#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/da60e629a9d16565c4f21e06b3d92051a2228f9c",
         "packagerName": "patattzel",
         "packagerUrl": "https://github.com/patattzel",
         "contactEmail": "patattzel@users.noreply.github.com",
@@ -229,9 +229,9 @@
         "httpPort": 3000,
         "healthCheckPath": "/health",
         "memoryLimit": 1073741824,
-        "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/2f7005db98ee0b2853ba4e464d0dde7ead6fcdae/logo.png",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/2f7005db98ee0b2853ba4e464d0dde7ead6fcdae/logo.png",
         "mediaLinks": [
-          "https://raw.githubusercontent.com/patattzel/aloha-studio/2f7005db98ee0b2853ba4e464d0dde7ead6fcdae/logo.png"
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/2f7005db98ee0b2853ba4e464d0dde7ead6fcdae/logo.png"
         ],
         "addons": {
           "localstorage": {
@@ -264,10 +264,10 @@
           "htmx",
           "agents"
         ],
-        "website": "https://github.com/patattzel/aloha-studio",
-        "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
-        "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
-        "packageUrl": "https://github.com/patattzel/aloha-studio/tree/2f7005db98ee0b2853ba4e464d0dde7ead6fcdae",
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://github.com/patattzel/ALOHA-Studio#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/2f7005db98ee0b2853ba4e464d0dde7ead6fcdae",
         "packagerName": "patattzel",
         "packagerUrl": "https://github.com/patattzel",
         "contactEmail": "patattzel@users.noreply.github.com",
@@ -292,9 +292,9 @@
         "httpPort": 3000,
         "healthCheckPath": "/health",
         "memoryLimit": 1073741824,
-        "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/b097bcfc7bf92228a458dbf2ea55436db636e65b/logo.png",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/b097bcfc7bf92228a458dbf2ea55436db636e65b/logo.png",
         "mediaLinks": [
-          "https://raw.githubusercontent.com/patattzel/aloha-studio/b097bcfc7bf92228a458dbf2ea55436db636e65b/logo.png"
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/b097bcfc7bf92228a458dbf2ea55436db636e65b/logo.png"
         ],
         "addons": {
           "localstorage": {
@@ -327,10 +327,10 @@
           "htmx",
           "agents"
         ],
-        "website": "https://github.com/patattzel/aloha-studio",
-        "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
-        "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
-        "packageUrl": "https://github.com/patattzel/aloha-studio/tree/b097bcfc7bf92228a458dbf2ea55436db636e65b",
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://github.com/patattzel/ALOHA-Studio#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/b097bcfc7bf92228a458dbf2ea55436db636e65b",
         "packagerName": "patattzel",
         "packagerUrl": "https://github.com/patattzel",
         "contactEmail": "patattzel@users.noreply.github.com",
@@ -355,9 +355,9 @@
         "httpPort": 3000,
         "healthCheckPath": "/health",
         "memoryLimit": 1073741824,
-        "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/9ccdaa744e98c0fee743e501acd9ffc9ad56d8da/logo.png",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/9ccdaa744e98c0fee743e501acd9ffc9ad56d8da/logo.png",
         "mediaLinks": [
-          "https://raw.githubusercontent.com/patattzel/aloha-studio/9ccdaa744e98c0fee743e501acd9ffc9ad56d8da/logo.png"
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/9ccdaa744e98c0fee743e501acd9ffc9ad56d8da/logo.png"
         ],
         "addons": {
           "localstorage": {
@@ -390,10 +390,10 @@
           "htmx",
           "agents"
         ],
-        "website": "https://github.com/patattzel/aloha-studio",
-        "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
-        "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
-        "packageUrl": "https://github.com/patattzel/aloha-studio/tree/9ccdaa744e98c0fee743e501acd9ffc9ad56d8da",
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://github.com/patattzel/ALOHA-Studio#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/9ccdaa744e98c0fee743e501acd9ffc9ad56d8da",
         "packagerName": "patattzel",
         "packagerUrl": "https://github.com/patattzel",
         "contactEmail": "patattzel@users.noreply.github.com",
@@ -418,9 +418,9 @@
         "httpPort": 3000,
         "healthCheckPath": "/health",
         "memoryLimit": 1073741824,
-        "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/9b049eab067e07e24aef968cfb369aed24355630/logo.png",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/9b049eab067e07e24aef968cfb369aed24355630/logo.png",
         "mediaLinks": [
-          "https://raw.githubusercontent.com/patattzel/aloha-studio/9b049eab067e07e24aef968cfb369aed24355630/logo.png"
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/9b049eab067e07e24aef968cfb369aed24355630/logo.png"
         ],
         "addons": {
           "localstorage": {
@@ -453,10 +453,10 @@
           "htmx",
           "agents"
         ],
-        "website": "https://github.com/patattzel/aloha-studio",
-        "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
-        "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
-        "packageUrl": "https://github.com/patattzel/aloha-studio/tree/9b049eab067e07e24aef968cfb369aed24355630",
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://github.com/patattzel/ALOHA-Studio#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/9b049eab067e07e24aef968cfb369aed24355630",
         "packagerName": "patattzel",
         "packagerUrl": "https://github.com/patattzel",
         "contactEmail": "patattzel@users.noreply.github.com",
@@ -481,9 +481,9 @@
         "httpPort": 3000,
         "healthCheckPath": "/health",
         "memoryLimit": 1073741824,
-        "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/22f8b51b936d9b0a5f29ea2b5acc6c281cf33ce6/logo.png",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/22f8b51b936d9b0a5f29ea2b5acc6c281cf33ce6/logo.png",
         "mediaLinks": [
-          "https://raw.githubusercontent.com/patattzel/aloha-studio/22f8b51b936d9b0a5f29ea2b5acc6c281cf33ce6/logo.png"
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/22f8b51b936d9b0a5f29ea2b5acc6c281cf33ce6/logo.png"
         ],
         "addons": {
           "localstorage": {
@@ -516,10 +516,10 @@
           "htmx",
           "agents"
         ],
-        "website": "https://github.com/patattzel/aloha-studio",
-        "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
-        "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
-        "packageUrl": "https://github.com/patattzel/aloha-studio/tree/22f8b51b936d9b0a5f29ea2b5acc6c281cf33ce6",
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://github.com/patattzel/ALOHA-Studio#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/22f8b51b936d9b0a5f29ea2b5acc6c281cf33ce6",
         "packagerName": "patattzel",
         "packagerUrl": "https://github.com/patattzel",
         "contactEmail": "patattzel@users.noreply.github.com",
@@ -537,16 +537,16 @@
         "tagline": "Build & host self-healing live OpenResty/Lapis/HTMX web apps with your favorite AI CLI",
         "description": "ALOHA Studio brings André Staltz's **ALOHA Stack** (Agents, Lapis/Lua, OpenResty, HTMX, Alpine.js) to Cloudron 10+ as a calm, no-jargon workspace for building and hosting live web apps—including full multi-page apps with user login, RBAC, password resets, and email workflows.\n\n### Highlights\n\n- **1 ALOHA Site = 1 Cloudron Installation:** Native Cloudron backups, staging clones, dedicated `sendmail` & `recvmail` mailboxes, and SQLite WAL or PostgreSQL 18 per site.\n- **Isolated previews and release checks** keep edits away from production data. Separate Linux users run live apps, CLI agents and tests. Firefox checks interactions on mobile and desktop. Optional Kernbox VMs run Lua and SQL tests.\n- **Complex Sites Out of the Box:** Built-in `aloha.auth` (registration, `scrypt` passwords, HTTP-only sessions, CSRF protection, password resets, magic links, admin/member roles), `aloha.mail`, `aloha.http`, `aloha.cron`, and `aloha.storage`.\n- **AI account sign-in** supports ChatGPT via Codex, Claude via Claude Code and Google via Antigravity. Use a supported account without a model API key, or choose a provider API or Ollama.\n- **Code + DB Time Machine & Appearance Studio:** 2-way restore (*Design & Features Only* vs. *Full incl. Data*), zero-cost CSS token presets, Click-to-Edit inspector, and hardened self-healing with a 3-attempt circuit breaker.",
         "changelog": "- Visitors stay on the last published version during edits. Studio checks the exact Git tree and switches live workers only after successful checks.\n- Preview now uses separate SQLite data, uploads and sessions. Each release check starts with fresh test data. Existing production data stays in place.\n- Sign in with ChatGPT through Codex, Claude through Claude Code or Google through Antigravity under **Site & Access → AI account**. Account runs use the provider's plan and stop if sign-in expires.\n- Test forms and interactions in Firefox at mobile and desktop widths. Enable optional Kernbox runs for SQL and Lua checks in disposable VMs. AI edits can get two repair attempts before publication.\n- New sites can start with a minimal page. Existing sites keep their designs, and agents can use app-specific styles.",
-        "postInstallMessage": "# Welcome to ALOHA Studio\n\nYour live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.\n\n1. Choose **Site & Access → AI account** to sign in with ChatGPT, Claude or Google Antigravity. The connection is shared with users who have Studio access. Your provider's plan limits apply.\n2. Describe the first task someone should be able to complete. Start from a blank page or pick a starter.\n3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Add `ui-checks.json` to test interactions in Firefox at both screen widths.\n4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.\n\n[Kernbox VM checks are optional](https://github.com/patattzel/aloha-studio/blob/v0.4.0/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.",
+        "postInstallMessage": "# Welcome to ALOHA Studio\n\nYour live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.\n\n1. Choose **Site & Access → AI account** to sign in with ChatGPT, Claude or Google Antigravity. The connection is shared with users who have Studio access. Your provider's plan limits apply.\n2. Describe the first task someone should be able to complete. Start from a blank page or pick a starter.\n3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Add `ui-checks.json` to test interactions in Firefox at both screen widths.\n4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.\n\n[Kernbox VM checks are optional](https://github.com/patattzel/ALOHA-Studio/blob/v0.4.0/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.",
         "version": "0.4.0",
         "manifestVersion": 2,
         "minBoxVersion": "10.0.0",
         "httpPort": 3000,
         "healthCheckPath": "/health",
         "memoryLimit": 1073741824,
-        "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/acea0212f9ba42f6fc68fbe5d3ab5df72c093889/logo.png",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/acea0212f9ba42f6fc68fbe5d3ab5df72c093889/logo.png",
         "mediaLinks": [
-          "https://raw.githubusercontent.com/patattzel/aloha-studio/acea0212f9ba42f6fc68fbe5d3ab5df72c093889/logo.png"
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/acea0212f9ba42f6fc68fbe5d3ab5df72c093889/logo.png"
         ],
         "addons": {
           "localstorage": {
@@ -579,10 +579,10 @@
           "htmx",
           "agents"
         ],
-        "website": "https://github.com/patattzel/aloha-studio",
-        "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
-        "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
-        "packageUrl": "https://github.com/patattzel/aloha-studio/tree/acea0212f9ba42f6fc68fbe5d3ab5df72c093889",
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://github.com/patattzel/ALOHA-Studio#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/acea0212f9ba42f6fc68fbe5d3ab5df72c093889",
         "packagerName": "patattzel",
         "packagerUrl": "https://github.com/patattzel",
         "contactEmail": "patattzel@users.noreply.github.com",
@@ -600,16 +600,16 @@
         "tagline": "Build & host self-healing live OpenResty/Lapis/HTMX web apps with your favorite AI CLI",
         "description": "ALOHA Studio brings André Staltz's **ALOHA Stack** (Agents, Lapis/Lua, OpenResty, HTMX, Alpine.js) to Cloudron 10+ as a calm, no-jargon workspace for building and hosting live web apps—including full multi-page apps with user login, RBAC, password resets, and email workflows.\n\n### Highlights\n\n- **1 ALOHA Site = 1 Cloudron Installation:** Native Cloudron backups, staging clones, dedicated `sendmail` & `recvmail` mailboxes, and SQLite WAL or PostgreSQL 18 per site.\n- **Isolated previews and release checks** keep edits away from production data. Separate Linux users run live apps, CLI agents and tests. Firefox checks interactions on mobile and desktop. Optional Kernbox VMs run Lua and SQL tests.\n- **Complex Sites Out of the Box:** Built-in `aloha.auth` (registration, `scrypt` passwords, HTTP-only sessions, CSRF protection, password resets, magic links, admin/member roles), `aloha.mail`, `aloha.http`, `aloha.cron`, and `aloha.storage`.\n- **AI account sign-in** supports ChatGPT via Codex, Claude via Claude Code and Google via Antigravity. Use a supported account without a model API key, or choose a provider API or Ollama.\n- **Code + DB Time Machine & Appearance Studio:** 2-way restore (*Design & Features Only* vs. *Full incl. Data*), zero-cost CSS token presets, Click-to-Edit inspector, and hardened self-healing with a 3-attempt circuit breaker.",
         "changelog": "- Safe Mode now accepts SQL split across fixed string literals in `db.query` and `db.select`. It still blocks concatenating variables into SQL, including simple aliases and parenthesized query variables.\n- Failed saves and release checks report up to six locations at once. SQL errors include the query line, the concatenation line and a parameterized example for the person or agent repairing the draft.",
-        "postInstallMessage": "# Welcome to ALOHA Studio\n\nYour live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.\n\n1. Choose **Site & Access → AI account** to sign in with ChatGPT, Claude or Google Antigravity. The connection is shared with users who have Studio access. Your provider's plan limits apply.\n2. Describe the first task someone should be able to complete. Start from a blank page or pick a starter.\n3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Add `ui-checks.json` to test interactions in Firefox at both screen widths.\n4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.\n\n[Kernbox VM checks are optional](https://github.com/patattzel/aloha-studio/blob/v0.4.1/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.",
+        "postInstallMessage": "# Welcome to ALOHA Studio\n\nYour live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.\n\n1. Choose **Site & Access → AI account** to sign in with ChatGPT, Claude or Google Antigravity. The connection is shared with users who have Studio access. Your provider's plan limits apply.\n2. Describe the first task someone should be able to complete. Start from a blank page or pick a starter.\n3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Add `ui-checks.json` to test interactions in Firefox at both screen widths.\n4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.\n\n[Kernbox VM checks are optional](https://github.com/patattzel/ALOHA-Studio/blob/v0.4.1/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.",
         "version": "0.4.1",
         "manifestVersion": 2,
         "minBoxVersion": "10.0.0",
         "httpPort": 3000,
         "healthCheckPath": "/health",
         "memoryLimit": 1073741824,
-        "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/9d6ee2ea7e7cd0d6e7f9de44464c11c9ab8839c4/logo.png",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/9d6ee2ea7e7cd0d6e7f9de44464c11c9ab8839c4/logo.png",
         "mediaLinks": [
-          "https://raw.githubusercontent.com/patattzel/aloha-studio/9d6ee2ea7e7cd0d6e7f9de44464c11c9ab8839c4/logo.png"
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/9d6ee2ea7e7cd0d6e7f9de44464c11c9ab8839c4/logo.png"
         ],
         "addons": {
           "localstorage": {
@@ -642,10 +642,10 @@
           "htmx",
           "agents"
         ],
-        "website": "https://github.com/patattzel/aloha-studio",
-        "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
-        "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
-        "packageUrl": "https://github.com/patattzel/aloha-studio/tree/9d6ee2ea7e7cd0d6e7f9de44464c11c9ab8839c4",
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://github.com/patattzel/ALOHA-Studio#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/9d6ee2ea7e7cd0d6e7f9de44464c11c9ab8839c4",
         "packagerName": "patattzel",
         "packagerUrl": "https://github.com/patattzel",
         "contactEmail": "patattzel@users.noreply.github.com",
@@ -663,16 +663,16 @@
         "tagline": "Build & host self-healing live OpenResty/Lapis/HTMX web apps with your favorite AI CLI",
         "description": "ALOHA Studio brings André Staltz's **ALOHA Stack** (Agents, Lapis/Lua, OpenResty, HTMX, Alpine.js) to Cloudron 10+ as a calm, no-jargon workspace for building and hosting live web apps—including full multi-page apps with user login, RBAC, password resets, and email workflows.\n\n### Highlights\n\n- **1 ALOHA Site = 1 Cloudron Installation:** Native Cloudron backups, staging clones, dedicated `sendmail` & `recvmail` mailboxes, and SQLite WAL or PostgreSQL 18 per site.\n- **Isolated previews and release checks** keep edits away from production data. Separate Linux users run live apps, CLI agents and tests. Firefox checks interactions on mobile and desktop. Optional Kernbox VMs run Lua and SQL tests.\n- **Complex Sites Out of the Box:** Built-in `aloha.auth` (registration, `scrypt` passwords, HTTP-only sessions, CSRF protection, password resets, magic links, admin/member roles), `aloha.mail`, `aloha.http`, `aloha.cron`, and `aloha.storage`.\n- **AI account sign-in** supports ChatGPT via Codex, Claude via Claude Code and Google via Antigravity. Use a supported account without a model API key, or choose a provider API or Ollama.\n- **Code + DB Time Machine & Appearance Studio:** 2-way restore (*Design & Features Only* vs. *Full incl. Data*), zero-cost CSS token presets, Click-to-Edit inspector, and hardened self-healing with a 3-attempt circuit breaker.",
         "changelog": "- On phones, switch between the full-width terminal and preview. Use the bottom navigation for Workspace, Data & Mail, History and Settings. The top-right menu opens the live site, theme switch, code editor and sign-out action.\n- Larger touch controls, a mobile file picker, a screen-aware status panel and keyboard-aware sizing keep Studio usable on narrow displays.\n- Shared starter layouts adapt to small screens. Existing app designs are preserved.",
-        "postInstallMessage": "# Welcome to ALOHA Studio\n\nYour live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.\n\n1. Choose **Site & Access → AI account** to sign in with ChatGPT, Claude or Google Antigravity. The connection is shared with users who have Studio access. Your provider's plan limits apply.\n2. Describe the first task someone should be able to complete. Start from a blank page or pick a starter.\n3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Add `ui-checks.json` to test interactions in Firefox at both screen widths.\n4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.\n\n[Kernbox VM checks are optional](https://github.com/patattzel/aloha-studio/blob/v0.4.2/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.",
+        "postInstallMessage": "# Welcome to ALOHA Studio\n\nYour live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.\n\n1. Choose **Site & Access → AI account** to sign in with ChatGPT, Claude or Google Antigravity. The connection is shared with users who have Studio access. Your provider's plan limits apply.\n2. Describe the first task someone should be able to complete. Start from a blank page or pick a starter.\n3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Add `ui-checks.json` to test interactions in Firefox at both screen widths.\n4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.\n\n[Kernbox VM checks are optional](https://github.com/patattzel/ALOHA-Studio/blob/v0.4.2/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.",
         "version": "0.4.2",
         "manifestVersion": 2,
         "minBoxVersion": "10.0.0",
         "httpPort": 3000,
         "healthCheckPath": "/health",
         "memoryLimit": 1073741824,
-        "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/3672db35df949c05318f2cb398008241c92df874/logo.png",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/3672db35df949c05318f2cb398008241c92df874/logo.png",
         "mediaLinks": [
-          "https://raw.githubusercontent.com/patattzel/aloha-studio/3672db35df949c05318f2cb398008241c92df874/logo.png"
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/3672db35df949c05318f2cb398008241c92df874/logo.png"
         ],
         "addons": {
           "localstorage": {
@@ -705,10 +705,10 @@
           "htmx",
           "agents"
         ],
-        "website": "https://github.com/patattzel/aloha-studio",
-        "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
-        "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
-        "packageUrl": "https://github.com/patattzel/aloha-studio/tree/3672db35df949c05318f2cb398008241c92df874",
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://github.com/patattzel/ALOHA-Studio#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/3672db35df949c05318f2cb398008241c92df874",
         "packagerName": "patattzel",
         "packagerUrl": "https://github.com/patattzel",
         "contactEmail": "patattzel@users.noreply.github.com",
@@ -726,16 +726,16 @@
         "tagline": "Build & host self-healing live OpenResty/Lapis/HTMX web apps with your favorite AI CLI",
         "description": "ALOHA Studio brings André Staltz's **ALOHA Stack** (Agents, Lapis/Lua, OpenResty, HTMX, Alpine.js) to Cloudron 10+ as a calm, no-jargon workspace for building and hosting live web apps—including full multi-page apps with user login, RBAC, password resets, and email workflows.\n\n### Highlights\n\n- **1 ALOHA Site = 1 Cloudron Installation:** Native Cloudron backups, staging clones, dedicated `sendmail` & `recvmail` mailboxes, and SQLite WAL or PostgreSQL 18 per site.\n- **Isolated previews and release checks** keep edits away from production data. Separate Linux users run live apps, CLI agents and tests. Firefox checks interactions on mobile and desktop. Optional Kernbox VMs run Lua and SQL tests.\n- **Complex Sites Out of the Box:** Built-in `aloha.auth` (registration, `scrypt` passwords, HTTP-only sessions, CSRF protection, password resets, magic links, admin/member roles), `aloha.mail`, `aloha.http`, `aloha.cron`, and `aloha.storage`.\n- **AI account sign-in** supports ChatGPT via Codex, Claude via Claude Code and Google via Antigravity. Use a supported account without a model API key, or choose a provider API or Ollama.\n- **Code + DB Time Machine & Appearance Studio:** 2-way restore (*Design & Features Only* vs. *Full incl. Data*), zero-cost CSS token presets, Click-to-Edit inspector, and hardened self-healing with a 3-attempt circuit breaker.",
         "changelog": "- Every candidate, including existing sites without a UI plan or Kernbox, runs local Firefox checks at six widths with disposable SQLite data. Checks cover clipping, overlap, touch targets, navigation and forms.\n- A configured AI account receives synthetic screenshots for visual review. A failed review blocks release. AI edits can repair a draft twice and retest. Account limits apply.\n- History can hold the current live version or publish and hold a tested checkpoint. Changing the live version leaves your draft and database snapshots alone. Releasing the hold resumes the configured behavior for future edits.\n- Existing UI plans now run at six widths. Use {{width}} in unique fields and update any SQL assertions that assumed two executions.",
-        "postInstallMessage": "# Welcome to ALOHA Studio\n\nYour live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.\n\n1. Choose **Site & Access → AI account** to sign in with ChatGPT, Claude or Google Antigravity. The connection is shared with users who have Studio access. Your provider's plan limits apply.\n2. Describe the first task someone should be able to complete. Start from a blank page or pick a starter.\n3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Firefox checks six widths automatically. Add `ui-checks.json` for specific workflows. A selected AI account receives screenshots of test pages, including static content, for visual review. Keep test data synthetic.\n4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.\n5. Before a large edit, choose **History → Hold live version**. Try **Test and repair with AI**. Choose **Publish & hold** to switch to a checked version while keeping your draft and current database. **Release hold** resumes normal publishing for future edits.\n\n[Kernbox VM checks are optional](https://github.com/patattzel/aloha-studio/blob/v0.5.0/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.",
+        "postInstallMessage": "# Welcome to ALOHA Studio\n\nYour live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.\n\n1. Choose **Site & Access → AI account** to sign in with ChatGPT, Claude or Google Antigravity. The connection is shared with users who have Studio access. Your provider's plan limits apply.\n2. Describe the first task someone should be able to complete. Start from a blank page or pick a starter.\n3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Firefox checks six widths automatically. Add `ui-checks.json` for specific workflows. A selected AI account receives screenshots of test pages, including static content, for visual review. Keep test data synthetic.\n4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.\n5. Before a large edit, choose **History → Hold live version**. Try **Test and repair with AI**. Choose **Publish & hold** to switch to a checked version while keeping your draft and current database. **Release hold** resumes normal publishing for future edits.\n\n[Kernbox VM checks are optional](https://github.com/patattzel/ALOHA-Studio/blob/v0.5.0/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.",
         "version": "0.5.0",
         "manifestVersion": 2,
         "minBoxVersion": "10.0.0",
         "httpPort": 3000,
         "healthCheckPath": "/health",
         "memoryLimit": 1073741824,
-        "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/366251af334a43f01d221c2e2ca31e7d04a6dfc1/logo.png",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/366251af334a43f01d221c2e2ca31e7d04a6dfc1/logo.png",
         "mediaLinks": [
-          "https://raw.githubusercontent.com/patattzel/aloha-studio/366251af334a43f01d221c2e2ca31e7d04a6dfc1/logo.png"
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/366251af334a43f01d221c2e2ca31e7d04a6dfc1/logo.png"
         ],
         "addons": {
           "localstorage": {
@@ -768,10 +768,10 @@
           "htmx",
           "agents"
         ],
-        "website": "https://github.com/patattzel/aloha-studio",
-        "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
-        "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
-        "packageUrl": "https://github.com/patattzel/aloha-studio/tree/366251af334a43f01d221c2e2ca31e7d04a6dfc1",
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://github.com/patattzel/ALOHA-Studio#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/366251af334a43f01d221c2e2ca31e7d04a6dfc1",
         "packagerName": "patattzel",
         "packagerUrl": "https://github.com/patattzel",
         "contactEmail": "patattzel@users.noreply.github.com",
@@ -787,18 +787,18 @@
         "title": "ALOHA Studio",
         "author": "ALOHA Studio Contributors",
         "tagline": "Build, test and host web apps with AI on your own Cloudron",
-        "description": "**ALOHA Studio** is an open-source workspace for building and hosting web apps on your own Cloudron. Describe what you need in plain language, try the result in a private preview and decide when visitors see it.\n\nEach installation hosts one app, such as a volunteer sign-up page, a member portal or a booking calendar. You can back up, restore and clone each app separately in Cloudron.\n\n### From a first draft to a live app\n\n- **Build with AI.** Start with a blank page or a starter. Ask for changes in plain language or edit the code yourself.\n- **Test before publishing.** Studio checks phone and desktop layouts in Firefox with separate test data. Ask the AI to review the results and fix issues. Kernbox is optional.\n- **Choose what stays live.** Publish when ready, enable automatic publishing after checks pass or hold a working version while you make bigger changes.\n\n### Choose your AI\n\nSign in with a supported ChatGPT, Claude or Google account without a model API key, or connect a provider API or Ollama. External providers may receive code and test screenshots. Their usage limits and charges apply.\n\nThis experimental Cloudron 10+ Community App is inspired by André Staltz’s [ALOHA Stack](https://staltz.com/aloha-stack.html). [Source code and setup guide](https://github.com/patattzel/aloha-studio#readme)",
+        "description": "**ALOHA Studio** is an open-source workspace for building and hosting web apps on your own Cloudron. Describe what you need in plain language, try the result in a private preview and decide when visitors see it.\n\nEach installation hosts one app, such as a volunteer sign-up page, a member portal or a booking calendar. You can back up, restore and clone each app separately in Cloudron.\n\n### From a first draft to a live app\n\n- **Build with AI.** Start with a blank page or a starter. Ask for changes in plain language or edit the code yourself.\n- **Test before publishing.** Studio checks phone and desktop layouts in Firefox with separate test data. Ask the AI to review the results and fix issues. Kernbox is optional.\n- **Choose what stays live.** Publish when ready, enable automatic publishing after checks pass or hold a working version while you make bigger changes.\n\n### Choose your AI\n\nSign in with a supported ChatGPT, Claude or Google account without a model API key, or connect a provider API or Ollama. External providers may receive code and test screenshots. Their usage limits and charges apply.\n\nThis experimental Cloudron 10+ Community App is inspired by André Staltz’s [ALOHA Stack](https://staltz.com/aloha-stack.html). [Source code and setup guide](https://github.com/patattzel/ALOHA-Studio#readme)",
         "changelog": "- Swipe vertically in the workspace and sign-in terminals on touch screens. Tap Copy to read a snapshot, select individual passages or copy all buffered text.\n- Open Site & Access → CLI Manager to check and update Antigravity (agy), Claude Code, Codex, Gemini and OpenCode. Choose an exact npm version or a saved build, pin it, review update history or roll back.\n- Studio checks installed tools daily. Automatic installation is opt-in for each CLI. Updates wait for active commands to finish and check startup before and after switching. Existing account files remain in the agent home.",
-        "postInstallMessage": "# Welcome to ALOHA Studio\n\nYour live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.\n\n1. Choose **Site & Access → AI account** to sign in with ChatGPT, Claude or Google Antigravity. The connection is shared with users who have Studio access. Your provider's plan limits apply.\n2. Describe the first task someone should be able to complete. Start from a blank page or pick a starter.\n3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Firefox checks six widths automatically. Add `ui-checks.json` for specific workflows. A selected AI account receives screenshots of test pages, including static content, for visual review. Keep test data synthetic.\n4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.\n5. Before a large edit, choose **History → Hold live version**. Try **Test and repair with AI**. Choose **Publish & hold** to switch to a checked version while keeping your draft and current database. **Release hold** resumes normal publishing for future edits.\n6. Open **Site & Access → CLI Manager** to update individual tools, pin a version or enable automatic updates.\n7. On a phone, swipe inside the terminal to scroll. Tap **Copy** to select text or copy the full buffer. Keep login codes private.\n\n[Kernbox VM checks are optional](https://github.com/patattzel/aloha-studio/blob/v0.6.0/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.",
+        "postInstallMessage": "# Welcome to ALOHA Studio\n\nYour live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.\n\n1. Choose **Site & Access → AI account** to sign in with ChatGPT, Claude or Google Antigravity. The connection is shared with users who have Studio access. Your provider's plan limits apply.\n2. Describe the first task someone should be able to complete. Start from a blank page or pick a starter.\n3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Firefox checks six widths automatically. Add `ui-checks.json` for specific workflows. A selected AI account receives screenshots of test pages, including static content, for visual review. Keep test data synthetic.\n4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.\n5. Before a large edit, choose **History → Hold live version**. Try **Test and repair with AI**. Choose **Publish & hold** to switch to a checked version while keeping your draft and current database. **Release hold** resumes normal publishing for future edits.\n6. Open **Site & Access → CLI Manager** to update individual tools, pin a version or enable automatic updates.\n7. On a phone, swipe inside the terminal to scroll. Tap **Copy** to select text or copy the full buffer. Keep login codes private.\n\n[Kernbox VM checks are optional](https://github.com/patattzel/ALOHA-Studio/blob/v0.6.0/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.",
         "version": "0.6.0",
         "manifestVersion": 2,
         "minBoxVersion": "10.0.0",
         "httpPort": 3000,
         "healthCheckPath": "/health",
         "memoryLimit": 1073741824,
-        "iconUrl": "https://raw.githubusercontent.com/patattzel/aloha-studio/536eaa3b90fd16684ef13b9ea6891d8138413a85/logo.png",
+        "iconUrl": "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/536eaa3b90fd16684ef13b9ea6891d8138413a85/logo.png",
         "mediaLinks": [
-          "https://raw.githubusercontent.com/patattzel/aloha-studio/536eaa3b90fd16684ef13b9ea6891d8138413a85/logo.png"
+          "https://raw.githubusercontent.com/patattzel/ALOHA-Studio/536eaa3b90fd16684ef13b9ea6891d8138413a85/logo.png"
         ],
         "addons": {
           "localstorage": {
@@ -831,10 +831,10 @@
           "htmx",
           "agents"
         ],
-        "website": "https://github.com/patattzel/aloha-studio",
-        "documentationUrl": "https://github.com/patattzel/aloha-studio#readme",
-        "forumUrl": "https://github.com/patattzel/aloha-studio/issues",
-        "packageUrl": "https://github.com/patattzel/aloha-studio/tree/536eaa3b90fd16684ef13b9ea6891d8138413a85",
+        "website": "https://github.com/patattzel/ALOHA-Studio",
+        "documentationUrl": "https://github.com/patattzel/ALOHA-Studio#readme",
+        "forumUrl": "https://github.com/patattzel/ALOHA-Studio/issues",
+        "packageUrl": "https://github.com/patattzel/ALOHA-Studio/tree/536eaa3b90fd16684ef13b9ea6891d8138413a85",
         "packagerName": "patattzel",
         "packagerUrl": "https://github.com/patattzel",
         "contactEmail": "patattzel@users.noreply.github.com",

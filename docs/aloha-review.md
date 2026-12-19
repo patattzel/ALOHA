@@ -4,7 +4,7 @@
 
 André Staltz’s [essay](https://staltz.com/aloha-stack.html) and [agent instructions](https://staltz.com/ALOHA.md) describe an experiment with a persisted TodoMVC app. The most useful idea is shortening the time from a request to a working change, including the time to notice and repair failures. The example does not establish that autonomous review catches every serious defect. A minute of exposure can be enough for an irreversible disclosure or a destructive migration.
 
-This review started at [ALOHA 7410334](https://github.com/patattzel/aloha-studio/tree/7410334). The technology choices fit the experiment. The release and feedback mechanisms needed changes.
+This review started at [ALOHA 7410334](https://github.com/patattzel/ALOHA-Studio/tree/7410334). The technology choices fit the experiment. The release and feedback mechanisms needed changes.
 
 | Area | Initial behavior | Decision |
 | --- | --- | --- |
@@ -32,7 +32,7 @@ A hold applies to code. The production database and uploads stay active. Check t
 
 ## UI tests available to agents
 
-In the app directory run `aloha-ui` to check preview. The Cloudron image bundles Playwright and Firefox. For local development install the browser as described in the README and run `/path/to/aloha-studio/scripts/aloha-ui.mjs /path/to/run/sockets/preview.sock` from the app directory.
+In the app directory run `aloha-ui` to check preview. The Cloudron image bundles Playwright and Firefox. For local development install the browser as described in the README and run `/path/to/ALOHA-Studio/scripts/aloha-ui.mjs /path/to/run/sockets/preview.sock` from the app directory.
 
 Firefox always checks the homepage. Without a plan it also probes common input fields and menu controls and follows up to three local navigation links per width. Use explicit steps for form submission, authenticated routes and important workflows. To check the user journey, save a root-level `ui-checks.json`. Adapt the selectors to the actual interface. This example opens a menu and checks that a link becomes visible.
 
