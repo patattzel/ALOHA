@@ -300,7 +300,8 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
     // Boot restores a previously accepted version even during a test infrastructure outage.
     checkRelease: async (root,tree) => { if (active) await checkRelease(root,tree); },
     onCheckedSave: remember,
-    onRejected: (tree,reason) => quality.finish(quality.begin(tree),false,reason),
+    onCheckChange: () => studioServerRef?.broadcast({ type: "checks_changed" }),
+    onRejected: (tree, reason, repairable) => quality.finish(quality.begin(tree), false, reason, repairable),
     heldCommit: () => {
       const cfg = getSiteConfig();
       return cfg.liveHeld ? cfg.publishedCommitSha : null;
@@ -453,7 +454,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
       report("Release checks passed", result);
     } catch (err) {
       const reason = err instanceof Error ? err.message : "Test failed";
-      quality.finish(record,false,reason);
+      quality.finish(record,false,reason,err instanceof CheckFailure);
       report("Release checks failed", reason, "error");
       throw err;
     }
@@ -683,6 +684,7 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
 
     let repoWatcher: FSWatcher | null = null;
     let reloadDebounce: NodeJS.Timeout | null = null;
+    let pendingExternal = false;
     try {
       repoWatcher = watch(appRepoDir, { recursive: true }, (_eventType, filename) => {
         const name = typeof filename === "string" ? filename : "";
@@ -698,16 +700,24 @@ export async function createAlohaPlatform(options: AlohaPlatformOptions = {}): P
         ) {
           return;
         }
+        // CLI writes during a check invalidate its frozen tree. Queue the newest
+        // revision behind that check, even when the earlier preview is broken.
+        if (!/\.(?:lua|etlua|css|js|mjs|html|svg|sql|json|png|jpe?g|webp|woff2?)$/i.test(name)) return;
         const revision = ++editRevision;
-        const external = !orchestrator.isBusy();
+        const duringCheck = timeMachine.isChecking;
+        pendingExternal ||= !orchestrator.isBusy() || duringCheck;
+        if (!reloadDebounce) studioServerRef?.broadcast({ type: "checks_changed" });
         if (reloadDebounce) clearTimeout(reloadDebounce);
         reloadDebounce = setTimeout(() => {
           reloadDebounce = null;
+          const external = pendingExternal;
+          pendingExternal = false;
           void (async () => {
-            if (!(await probeUnixHealth(previewSocketPath, "/")) || revision !== editRevision) return;
-            studioServerRef?.broadcast({ type: "preview_reload" });
-            // Terminal agents write directly to the repo, outside the normal agent queue.
-            if (timeMachine.isChecking || !external || !/\.(?:lua|etlua|css|js|html|svg|sql|json)$/i.test(name)) return;
+            if (await probeUnixHealth(previewSocketPath, "/") && revision === editRevision) {
+              studioServerRef?.broadcast({ type: "preview_reload" });
+            }
+            studioServerRef?.broadcast({ type: "checks_changed" });
+            if (!external || revision !== editRevision || (!duringCheck && orchestrator.isBusy())) return;
             const cp = await orchestrator.saveTerminalDraft(() => revision === editRevision);
             if (!cp) return;
             studioServerRef?.broadcast({ type: "checkpoint", checkpoint: cp });

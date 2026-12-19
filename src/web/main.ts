@@ -1,3 +1,4 @@
+import { WorkspaceChecks, testsPane } from "./workspace-checks.js";
 import { mountQuality, panels } from "./quality.js";
 import { mountCliManager } from "./cli-manager.js";
 import type { CliId } from "../shared/types.js";
@@ -206,7 +207,7 @@ interface StudioState {
   dataSubTab: DataSubTab;
 
   // Design & Preview
-  mobilePane: "chat" | "preview";
+  mobilePane: "chat" | "preview" | "tests";
   mobilePreviewUnread: boolean;
   viewport: ViewportMode;
   previewRoute: string;
@@ -640,6 +641,9 @@ function handleWsEvent(event: StudioWsEvent): void {
   if (!b) return;
 
   switch (event.type) {
+    case "checks_changed":
+      void checks.refresh();
+      break;
     case "bootstrap":
       applyBootstrapPayload(event.bootstrap);
       renderRoot();
@@ -729,10 +733,12 @@ function handleWsEvent(event: StudioWsEvent): void {
       break;
     }
     case "run_start":
+      void checks.refresh();
       state.activeRunId = event.runId || "active";
       state.chatPending = true;
       break;
     case "run_end":
+      void checks.refresh();
       state.activeRunId = null;
       state.chatPending = false;
       if (state.mobilePane === "chat" && phoneLayout.matches) {
@@ -1362,6 +1368,8 @@ function renderTopbar(): void {
         ${state.healthPopoverOpen ? renderHealthPopoverHtml(health) : ""}
       </div>
 
+      ${!phoneLayout.matches && state.activeTab === "design" ?
+        `<button id="btn-test-draft" class="btn" data-check="test">${icon("check", 14)} Test draft</button>` : ""}
       ${
         config.liveHeld
           ? `<button id="btn-held" class="btn is-active" title="Manage live version in History">${icon("lock", 14)} Live held</button>`
@@ -1401,6 +1409,7 @@ function renderTopbar(): void {
     </div>
   `;
 
+  checks.paint();
   root.querySelectorAll<HTMLButtonElement>("[data-nav-tab]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const target = btn.dataset.navTab as PrimaryTab;
@@ -1736,7 +1745,6 @@ function renderWorkbenchUrlBanner(): void {
 function renderDesignTab(main: HTMLElement): void {
   if (!document.getElementById("design-split-root")) {
     main.innerHTML = `
-      <div id="mobile-pane-switch" class="mobile-pane-switch"></div>
       <div id="design-split-root" class="design-split" data-mobile-pane="${escapeHtml(state.mobilePane)}">
         <section id="workbench-pane" class="workbench-pane" aria-label="Kernbox Linux CLI Workbench">
           <div id="wb-tabs-slot" class="workbench-tabs"></div>
@@ -1787,9 +1795,17 @@ function renderDesignTab(main: HTMLElement): void {
             </div>
           </div>
         </section>
+        ${testsPane}
       </div>
+      <div id="tests-bar" role="status"></div>
+      <div id="mobile-pane-switch" class="mobile-pane-switch" role="group" aria-label="Workspace"></div>
     `;
-
+    document.getElementById("close-tests")!.onclick = () => {
+      state.mobilePane = "preview";
+      state.mobilePreviewUnread = false;
+      renderMobilePaneSwitch();
+    };
+    void checks.refresh();
     main.querySelectorAll<HTMLButtonElement>("[data-wb-launch]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const cli = WORKBENCH_CLI_LAUNCHERS.find((c) => c.id === btn.dataset.wbLaunch);
@@ -1902,6 +1918,11 @@ function renderDesignTab(main: HTMLElement): void {
   syncPreviewIframeSrc(false);
 }
 
+const checks = new WorkspaceChecks(escapeHtml, () => {
+  state.mobilePane = "tests";
+  renderMobilePaneSwitch();
+});
+
 function renderMobilePaneSwitch(): void {
   const switchEl = document.getElementById("mobile-pane-switch");
   const splitEl = document.getElementById("design-split-root");
@@ -1918,8 +1939,13 @@ function renderMobilePaneSwitch(): void {
       <span>Preview</span>
       ${state.mobilePreviewUnread ? '<span class="unread-dot" aria-label="Updated"></span>' : ""}
     </button>
+    <button id="mob-btn-tests" type="button" aria-pressed="${state.mobilePane === "tests"}" class="mobile-pane-btn ${state.mobilePane === "tests" ? "is-active" : ""}">Tests</button>
   `;
-
+  document.getElementById("mob-btn-tests")!.onclick = () => {
+    state.mobilePane = "tests";
+    renderMobilePaneSwitch();
+  };
+  checks.paint();
   document.getElementById("mob-btn-chat")?.addEventListener("click", () => {
     state.mobilePane = "chat";
     renderMobilePaneSwitch();
@@ -4177,15 +4203,14 @@ function renderShareAiTab(main: HTMLElement): void {
           </div>
 
           <section class="field">
-            <strong>Release checks</strong>
+            <strong>Automatic draft checks</strong>
+            <p>Studio checks AI edits and terminal changes automatically. Open Tests in the workspace to review results.</p>
             <p>Firefox checks every draft at 320, 375, 390, 430, 768 and 1366 px using fresh SQLite data. Add ui-checks.json for specific user journeys. ${b.kernboxEnabled ? "Kernbox also checks Lua and SQLite." : "No Kernbox required."}</p>
             <p>${config.agentConfig.accountAdapter ? "Your signed-in AI reviews test screenshots. Account limits apply." : "Connect an AI account for screenshot review. AI repairs can incur costs."}
             ${config.liveHeld || config.publishMode === "safe" ? "Repairs stay in preview." : "Instant Live publishes successful repairs automatically."}</p>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button type="button" class="btn btn-secondary" data-check="test">Test draft</button>
-              <button type="button" class="btn btn-secondary" data-check="repair">Test and repair with AI</button>
-            </div>
-            <output id="draft-result" aria-live="polite"></output>
+            <label><input type="checkbox" id="terminal-auto-repair" form="site-meta-form" ${config.agentConfig.terminalAutoRepair ? "checked" : ""}>
+              Automatically repair failed terminal edits using the selected AI account</label>
+            <p>Optional. Uses your account quota and the repair limit in Project memory. Leave off to choose Fix with AI yourself.</p>
           </section>
 
           <form id="site-meta-form" class="form-grid-2">
@@ -4300,7 +4325,7 @@ function renderShareAiTab(main: HTMLElement): void {
     </div>
   `;
 
-  const showReport = mountQuality(main, escapeHtml);
+  mountQuality(main, escapeHtml);
   mountCliManager(main.querySelector<HTMLDetailsElement>("#cli-manager")!, tools => { b.cliTools = tools; });
   main.querySelector("#ai-account")?.addEventListener("change", event => {
     const id = (event.target as HTMLSelectElement).value;
@@ -4378,28 +4403,6 @@ function renderShareAiTab(main: HTMLElement): void {
     });
   });
 
-  const checkButtons = main.querySelectorAll<HTMLButtonElement>("button[data-check]");
-  checkButtons.forEach(button => button.addEventListener("click", async () => {
-    const status = main.querySelector("output#draft-result")!;
-    status.textContent = "Testing draft…";
-    checkButtons.forEach(el => el.disabled = true);
-    try {
-      const { summary } = await studioApi.testDraft(button.dataset.check === "repair");
-      status.textContent = summary;
-      addToast(summary, "success");
-    } catch (err) {
-      status.textContent = err instanceof Error ? err.message : "Tests failed";
-      addToast("Checks failed. See activity for details.", "danger");
-    } finally {
-      checkButtons.forEach(el => el.disabled = false);
-      if (status.isConnected) showReport();
-      else {
-        const panel=document.querySelector<HTMLDetailsElement>("#quality-report");
-        if(panel) { panel.open=true; panel.scrollIntoView({block:"start"}); }
-      }
-    }
-  }));
-
   document.getElementById("site-meta-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     const siteName = (document.getElementById("settings-site-name") as HTMLInputElement).value.trim() || config.siteName;
@@ -4415,7 +4418,7 @@ function renderShareAiTab(main: HTMLElement): void {
       const agentReviewEnabled = (document.getElementById("settings-agent-review") as HTMLInputElement).checked;
       const res = await studioApi.saveSettings({
         siteName, allowedInternalHosts, safeMode, mailEnabled,
-        agentConfig: { agentReviewEnabled, ...(agentReviewEnabled ? { autoReviewEnabled: true } : {}) }
+        agentConfig: { agentReviewEnabled, terminalAutoRepair: (document.getElementById("terminal-auto-repair") as HTMLInputElement).checked, ...(agentReviewEnabled ? { autoReviewEnabled: true } : {}) }
       });
       b.config = res.config;
       renderTopbar();

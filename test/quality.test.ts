@@ -109,11 +109,15 @@ test("Existing site replays live code offline, compares the draft and exposes on
     assert(report.visual.some((v) => v.changed > 0));
     assert(!JSON.stringify(await call("quality_report")).includes("/9j/"));
     if (existsSync("dist/web/index.html")) {
-      await page.tap("#quality-report > summary");
-      await page.waitForSelector(".qa-images img");
+      await page.tap('[data-nav-tab="design"]');
+      await page.tap("#mob-btn-tests");
+      await page.waitForSelector(".qa-images figure:last-child img");
+      await page.tap(".qa-toggle button:first-child");
+      assert(await page.locator(".qa-images figure:first-child").isVisible());
+      assert(!await page.locator(".qa-images figure:last-child").isVisible());
       assert.equal(await page.locator(".qa-images img").count(), 2);
       await page.tap('#quality-report [data-width="320"]');
-      assert.equal(await page.locator(".scroll-page").evaluate((el) => el.scrollWidth - el.clientWidth), 0);
+      assert.equal(await page.locator(".tests-scroll").evaluate((el) => el.scrollWidth - el.clientWidth), 0);
     }
     assert.doesNotMatch(await (await fetch(platform.liveUrl)).text(), /Night watch/);
     const baseline = qa.baseline()!;

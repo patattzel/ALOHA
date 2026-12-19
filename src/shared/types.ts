@@ -80,6 +80,7 @@ export interface AgentConfig {
   autoReviewEnabled: boolean;
   agentReviewEnabled?: boolean;
   autoHealEnabled: boolean;
+  terminalAutoRepair?: boolean;
 }
 
 export interface SelectedElementContext {

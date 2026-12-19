@@ -16,7 +16,7 @@ This review started at [ALOHA 7410334](https://github.com/patattzel/ALOHA-Studio
 
 ## How a release works
 
-1. Agents edit the preview. Normal Studio saves run validation. Direct terminal edits to Lua, EtLua, CSS, JavaScript, HTML, SVG, SQL or JSON trigger a preview probe after 1.2 seconds without edits. A healthy draft can be checkpointed. Use Safe for multi-step changes where intermediate versions could already render.
+1. Agents edit the preview. Normal Studio saves run validation. Direct terminal edits to Lua, EtLua, CSS, JavaScript, HTML, SVG, SQL or JSON trigger a preview probe after 1.2 seconds without edits. Checks still run if the preview fails. Edits during a running check trigger another check of the newest draft. Use Safe for multi-step changes where intermediate versions could already render.
 2. Safe waits for Publish. Turbo automatically stages a checkpoint. Studio validates the exact Git archive, prepares the idle blue or green directory and starts OpenResty on its own Unix socket. A busy slot has five seconds to drain before Studio defers the release.
 3. The candidate must serve `GET /` with HTTP 200 or 302 within three seconds. A fixed Nginx health endpoint alone would miss routing and template failures. Firefox and any configured account review, UI plans and VM checks must pass. Requests already in flight retain their socket. Studio records the active SHA for recovery after restart. A failed draft check blocks the checkpoint. Publishing an existing revision runs the checks again.
 4. Enable **Let the AI review and fix saved code** in site settings for model review. This sends source to the configured agent and may cost money. Studio reviews agent, expert, terminal and repair saves. It skips stale or dirty revisions, empty diffs, diffs over 48 kB, starter initialization, appearance-only edits, restores and review commits. A fix creates one `[auto-review]` checkpoint. A clean review adds no snapshot. The review runs after the change and can itself be wrong. CLI adapters may select their own model.
@@ -47,7 +47,7 @@ Each of up to ten plans gets a fresh browser context at 320, 375, 390, 430, 768 
 
 When an AI account is selected, Studio also sends screenshots of the test pages to its signed-in CLI for a visual review. The screenshots can include static site content and test fixtures. Keep secrets out of test pages. Account usage limits apply. The CLI needs image support. An unavailable account, incomplete review or reported defect blocks publication. The current live site can still restart. This visual check runs independently of the optional source review.
 
-Use **Site & Access → Test and repair with AI** to check an existing draft. AI edits can make up to two repair attempts, rerunning checks before release. Terminal edits can also trigger repairs when an account is selected and automatic healing is on. Manual publication of a historical checkpoint never rewrites it to pass a check.
+Use **Test draft** in the workspace, then choose **Fix with AI** if a check fails. AI edits can make up to two repair attempts, rerunning checks before release. Terminal edits can also trigger repairs when an account is selected and automatic terminal repair is enabled in Site & Access. Manual publication of a historical checkpoint never rewrites it to pass a check.
 
 ## Automated Kernbox release checks
 
@@ -57,7 +57,7 @@ Use a dedicated [Kernbox 0.16 account](https://github.com/patattzel/kernbox/tree
 
 1. Set `ALOHA_KERNBOX_URL` to an HTTPS origin such as `https://kernbox.example.org` and `ALOHA_KERNBOX_TOKEN` to the token. Set `ALOHA_KERNBOX_REQUIRED=1` to keep releases blocked if both settings go missing. The URL must resolve to a public address. Only explicit development auth allows HTTP on 127.0.0.1. Studio rejects redirects.
 2. Alternatively, on Cloudron store `{"url":"https://kernbox.example.org","token":"REPLACE_ME"}` in `/app/data/studio/kernbox.json` owned by `cloudron`, mode `0600`. Protect backups of this plaintext file. Environment credentials take precedence as a pair. Restart Studio after configuration. Keep credentials out of the app repository, prompts and browser.
-3. Choose **Test draft** under **Site & Access**. Check the activity feed for results. The authenticated equivalent is `POST /api/tests/run` with `{}`. **Test and repair with AI** (`{"repair":true}`) can use the configured provider and budget. Safe waits for publication. Turbo publishes a successful repair unless a live version is held.
+3. Choose **Test draft** in the workspace and open **View report**. The authenticated equivalent is `POST /api/tests/run` with `{}`. **Fix with AI** (`{"repair":true}`) can use the configured provider and budget. Safe waits for publication. Turbo publishes a successful repair unless a live version is held.
 4. Add app-specific checks to the app repository. For example, a form that saves a name in an entries table can use the following `ui-checks.json`.
 
 ```json

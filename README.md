@@ -26,18 +26,24 @@ Each installation hosts **one web app**. You can back up, restore or clone it in
    > Build a volunteer sign-up page for our school fair. Show the shifts that still need help. Let volunteers reserve a place from their phone and prevent double bookings.
 
 3. Try booking a shift in the preview. Ask for changes or edit the code yourself. Preview has its own database and uploads.
-4. Choose **Site & Access → Test draft** to check the app. Use **Test and repair with AI** to ask the agent to fix problems. Keep personal information out of test pages because an external AI provider may receive code and screenshots.
+4. Choose **Test draft** beside **Publish** (on a phone, **Tests → Test draft**) to check the app. Use **Fix with AI** to ask the agent to fix problems. Keep personal information out of test pages because an external AI provider may receive code and screenshots.
 5. In **Safe Preview**, choose **Publish** when you’re ready. **Instant Live** (Turbo) publishes automatically after checks pass. If a check fails, the previous version stays live.
+
+## Automatic checks in the workspace
+
+Studio tests managed AI edits before saving. After a pause in terminal edits it checks the latest draft, even when the preview fails to load. Switch between **Terminal**, **Preview** and **Tests** at the bottom of the phone screen. A failed check leaves the public app running. On desktop the report opens beside the terminal.
+
+Choose **Fix with AI** on a failing draft to request a repair and a fresh check. Under **Site & Access**, you can opt in to automatic repairs of terminal edits with a connected AI account. This setting is separate from runtime self-healing. Automatic checks continue when automatic terminal repairs are off. Provider usage limits and screenshot sharing still apply.
 
 ## Quality reports, project memory and MCP
 
-Open **Site & Access** after a draft check. **Quality report** compares the candidate with a replay of the live code using disposable data. **Project memory & limits** stores owner instructions separately from automatic observations. Studio includes this context in managed AI runs across model changes. Choose **Connect an MCP client** for optional token-based access.
+Choose **View report** in the workspace or tap **Tests** on your phone. The report compares the candidate with a replay of the live code using disposable data. **Site & Access → Project memory & limits** stores owner instructions separately from automatic observations. Studio includes this context in managed AI runs across model changes. Choose **Connect an MCP client** for optional token-based access.
 
 Read the [setup and privacy guide](docs/quality.md) and the [v0.7 stability audit](docs/stability-audit-0.7.md) before enabling automated repairs.
 
 ## Check an existing site before publication
 
-Choose **History → Hold live version** before a larger change, especially if you use Instant Live. You can keep working in the preview and run **Site & Access → Test and repair with AI** while visitors use the held version.
+Choose **History → Hold live version** before a larger change, especially if you use Instant Live. Visitors keep using the held version while you work in the preview. Choose **Test draft** in the workspace and **Fix with AI** if a check fails.
 
 **Publish & hold** checks a saved version and switches the live code without replacing your draft. The live database and uploads stay active, so check that older code still works with the current data. **Release hold** resumes normal publishing for future changes. [How holds and restores work](docs/aloha-review.md#hold-a-live-version)
 
@@ -49,7 +55,7 @@ Choose **History → Hold live version** before a larger change, especially if y
 1. Open **Site & Access → AI account**. Choose **ChatGPT via Codex**, **Claude via Claude Code** or **Google via Antigravity**. New sites can also sign in during setup.
 2. Select **Install & sign in** or **Sign in**. Follow the provider link. For ChatGPT, enter the device code on the OpenAI page. Your account or workspace must allow device sign-in and Codex access.
 3. When the CLI confirms login, choose **Done → Use account**. The setup wizard saves the selection when you launch the site.
-4. Try **Test and repair with AI**. Edits, enabled reviews and repairs use the CLI session and its default model. The standalone terminal remains independent.
+4. If checks fail, choose **Fix with AI**. Edits, enabled reviews and repairs use the CLI session and its default model. The standalone terminal remains independent.
 
 The provider's plan, usage limits and any enabled overage charges apply. ALOHA’s API budget only covers metered proxy requests. **Sign out** pauses account runs for the whole site until someone signs in again. Switching back to **Use configured adapter** explicitly restores the previous adapter and its billing settings.
 

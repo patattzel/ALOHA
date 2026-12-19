@@ -6,10 +6,10 @@ Your live app is at `/`. Open `/_studio` and sign in with Cloudron to edit it.
 2. Describe the first task someone should be able to complete. Start from a blank page or pick a starter.
 3. Try **Test draft**. The preview has its own data and uploads. Each release check starts with fresh SQLite. Firefox checks six widths automatically. Add `ui-checks.json` for specific workflows. A selected AI account receives screenshots of test pages, including static content, for visual review. Keep test data synthetic.
 4. In Safe mode, click **Publish** when ready. Turbo releases successful changes automatically. If checks fail, the previous version stays live.
-5. Before a large edit, choose **History → Hold live version**. Try **Test and repair with AI**. Choose **Publish & hold** to switch to a checked version while keeping your draft and current database. **Release hold** resumes normal publishing for future edits.
+5. Before a large edit, choose **History → Hold live version**. If checks fail, choose **Fix with AI**. Choose **Publish & hold** to switch to a checked version while keeping your draft and current database. **Release hold** resumes normal publishing for future edits.
 6. Open **Site & Access → CLI Manager** to update individual tools, pin a version or enable automatic updates.
-7. Under **Site & Access**, open **Quality report** to compare the latest check with the published version. Use **Project memory & limits** to record decisions and set a daily limit. Keep secrets out of project notes. Connected AI accounts may receive both draft and baseline screenshots.
-8. Optional [MCP setup and access controls](https://github.com/patattzel/ALOHA-Studio/blob/v0.7.0/docs/quality.md#connect-an-mcp-client) are available under **Connect an MCP client**.
+7. Choose **View report** in the workspace or **Tests** on your phone to compare the latest check with the published version. Use **Site & Access → Project memory & limits** to record decisions and set a daily limit. Keep secrets out of project notes. Connected AI accounts may receive both draft and baseline screenshots.
+8. Optional [MCP setup and access controls](https://github.com/patattzel/ALOHA-Studio/blob/v0.8.0/docs/quality.md#connect-an-mcp-client) are available under **Connect an MCP client**.
 9. On a phone, swipe inside the terminal to scroll. Tap **Copy** to select text or copy the full buffer. Keep login codes private.
 
-[Kernbox VM checks are optional](https://github.com/patattzel/ALOHA-Studio/blob/v0.7.0/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.
+[Kernbox VM checks are optional](https://github.com/patattzel/ALOHA-Studio/blob/v0.8.0/docs/aloha-review.md#automated-kernbox-release-checks) and use a separate Kernbox token.

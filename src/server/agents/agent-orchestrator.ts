@@ -141,9 +141,20 @@ export class AgentOrchestrator {
     return parts.join("\n");
   }
 
-  testDraft(repair: boolean, requireHold = false) {
+  testDraft(repair: boolean, requireHold = false, expectedReport?: string) {
     return this.withWorkspaceLock(async () => {
       if (requireHold && !this.deps.getSiteConfig().liveHeld) throw Error("Hold the live version in History before remote repairs.");
+      if (repair && expectedReport !== undefined) {
+        const latest = this.deps.quality.latest();
+        if (!latest?.repairable || latest.date !== expectedReport ||
+            (latest.tree !== "draft" && !await this.deps.timeMachine.matchesReport(latest.tree))) {
+          throw Error("The draft or report changed. Test the draft again before repairing.");
+        }
+        if (!this.deps.quality.preferences().repairLimit) throw Error("Repairs disabled in Project memory & limits.");
+        // Reuse a verified diagnostic rather than charging for another visual review.
+        // Syntax errors without an archived tree must be checked again first.
+        if (latest.tree !== "draft") return this.repairDraft(new CheckFailure(latest.summary));
+      }
       try {
         await this.deps.timeMachine.testWorkspace(this.deps.getSiteConfig().safeMode);
         return "Draft passed. No changes made.";
@@ -178,7 +189,7 @@ export class AgentOrchestrator {
         // Do not charge an API key or touch an unrelated edit after a failed terminal check.
         const current = this.deps.getSiteConfig().agentConfig;
         if (!this.deps.quality.preferences().repairLimit || !(error instanceof CheckFailure) || !cfg.agentConfig.accountAdapter ||
-            current.accountAdapter !== cfg.agentConfig.accountAdapter || !current.autoHealEnabled || !isCurrent()) throw error;
+            current.accountAdapter !== cfg.agentConfig.accountAdapter || current.terminalAutoRepair !== true || !isCurrent()) throw error;
         await this.repairDraft(error);
       }
     });

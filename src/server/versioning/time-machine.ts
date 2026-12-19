@@ -59,7 +59,8 @@ export interface TimeMachineOptions {
   luaSdkDir: string;
   maxSnapshots?: number;
   checkRelease?: (dir: string, tree: string) => Promise<void>;
-  onRejected?: (tree: string, reason: string) => void;
+  onCheckChange?: () => void;
+  onRejected?: (tree: string, reason: string, repairable: boolean) => void;
   onCheckedSave?: (dir: string, sha: string, subject: string) => void;
   heldCommit?: () => string | null;
   activateRelease?: (tree: string, sha: string, hold?: boolean) => Promise<void>;
@@ -291,7 +292,8 @@ export class TimeMachine {
     const gate = await validateAppDirectory(this.options.appRepoDir, { safeMode: opts.safeMode });
     if (!gate.passed) {
       const error = new LuaGateBlockedError("Security & syntax gate blocked save", gate);
-      this.options.onRejected?.("draft",error.message);
+      this.options.onRejected?.("draft", error.message, true);
+      this.options.onCheckChange?.();
       throw error;
     }
 
@@ -390,6 +392,7 @@ export class TimeMachine {
     const tmpDir = join(this.options.snapshotsDir, `.publish-check-${crypto.randomUUID()}`);
     mkdirSync(tmpDir, { recursive: true, mode: 0o700 });
     this.checking = true;
+    this.options.onCheckChange?.();
     try {
       const archive = await execFileAsync(
         "git",
@@ -416,10 +419,11 @@ export class TimeMachine {
 
       return await work(tmpDir);
     } catch (err) {
-      if (err instanceof LuaGateBlockedError || err instanceof WorkspaceChanged) this.options.onRejected?.(targetSha,err.message);
+      if (err instanceof LuaGateBlockedError || err instanceof WorkspaceChanged) this.options.onRejected?.(targetSha, err.message, err instanceof LuaGateBlockedError);
       throw err;
     } finally {
       this.checking = false;
+      this.options.onCheckChange?.();
       rmSync(tmpDir, { recursive: true, force: true });
     }
   }
@@ -485,6 +489,17 @@ export class TimeMachine {
         isLastGood: lastGoodCommitSha === sha
       };
     });
+  }
+
+  // Do not stage edits or disturb the index just to display the status of a report.
+  async matchesReport(tree: string): Promise<boolean> {
+    if (!/^[a-f0-9]{40}$/.test(tree)) return false;
+    try {
+      await this.git(["diff", "--quiet", "--no-ext-diff", tree, "--"]);
+      return !(await this.git(["ls-files", "--others", "--exclude-standard"]));
+    } catch {
+      return false;
+    }
   }
 
   async hasWorkspaceChanges(): Promise<boolean> {

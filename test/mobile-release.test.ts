@@ -114,3 +114,40 @@ test("History holds a live version across Turbo edits, manual selection, restart
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("A CLI edit during preflight is checked again even when the preview stops loading", async () => {
+  const root = mkdtempSync(join(tmpdir(), "aloha-recheck-"));
+  const platform = await createAlohaPlatform({
+    dataDir: root, runDir: join(root, "run"), devAuth: true, studioPort: 0, livePort: 0
+  });
+  const tm = platform.timeMachine;
+  const current = platform.eventsDb.getSiteConfig()!;
+  const app = join(tm.options.appRepoDir, "app.lua");
+  const original = readFileSync(app, "utf8");
+  const check = tm.options.checkRelease!;
+  let runs = 0;
+  const { Quality } = await import("../src/server/quality.js");
+  const qa = new Quality(platform.eventsDb);
+  try {
+    tm.options.checkRelease = async (dir, tree) => {
+      if (++runs === 1) {
+        writeFileSync(app, 'error("Draft is not ready")');
+        await new Promise(resolve => setTimeout(resolve, 1800));
+        return;
+      }
+      await check(dir, tree);
+    };
+    writeFileSync(app, original + "\n-- first edit\n");
+    const end = Date.now() + 90000;
+    while (Date.now() < end && !qa.latest()?.summary.includes("homepage failed")) {
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    assert.equal(runs, 2);
+    assert.match(qa.latest()!.summary, /homepage failed/);
+    assert.equal(platform.eventsDb.getSiteConfig()?.publishedCommitSha, current.publishedCommitSha);
+    assert.equal((await fetch(platform.liveUrl)).status, 200);
+  } finally {
+    await platform.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

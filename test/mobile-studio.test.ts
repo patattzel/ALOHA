@@ -45,7 +45,12 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
       await inside(".preview-toolbar, #preview-iframe, #btn-open-appearance");
       assert.equal(await page.locator("#preview-iframe").evaluate(el => el.clientWidth), width);
       assert.equal(await page.locator("#workbench-pane").isVisible(), false);
+      await page.tap("#mob-btn-tests");
+      await inside("#quality-report, .tests-head [data-check=test], #mob-btn-tests, #mob-btn-chat, #mob-btn-preview");
+      assert.equal(await page.locator("#preview-iframe").isVisible(), false);
+      assert(await page.locator("#mobile-pane-switch").evaluate(el => innerHeight - el.getBoundingClientRect().bottom < 2));
     }
+    await page.tap("#mob-btn-chat");
     await page.setViewportSize({ width: 320, height: 568 });
     for (const tab of ["data", "history", "settings"]) {
       await page.tap(`[data-nav-tab="${tab}"]`);
@@ -68,7 +73,12 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
     await page.tap('[data-nav-tab="design"]');
     await page.setViewportSize({ width: 1280, height: 800 });
     await page.waitForSelector("#workbench-pane");
-    await inside("#workbench-pane, #preview-iframe, .nav-tab, #btn-expert-toggle");
+    await inside("#workbench-pane, #preview-iframe, .nav-tab, #btn-expert-toggle, #btn-test-draft");
+    await page.click("#btn-test-draft");
+    await inside("#workbench-pane, #quality-report, #close-tests");
+    await page.waitForSelector("#quality-report .qa-pass", {timeout: 90000});
+    await page.click("#close-tests");
+    await inside("#view-report, #preview-iframe");
     assert.equal(await page.locator("#mobile-pane-switch").isVisible(), false);
   } finally {
     await browser.close();

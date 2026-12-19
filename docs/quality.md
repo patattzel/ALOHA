@@ -1,10 +1,12 @@
-# ALOHA Studio 0.7 · Test an existing app
+# ALOHA Studio · Test an existing app
 
 1. Make a Cloudron backup. In **History**, choose **Hold live version**. A hold keeps the current code online while the live database and uploads continue to change.
 2. Open **Site & Access → Project memory & limits**. Write a decision such as “Keep registration usable without a mouse.” Enter a daily AI limit if needed.
-3. Choose **Test draft**. For the first comparison, Studio replays the published code with a disposable database. The draft gets another fresh database and uploads directory. No production accounts, uploads or database rows are copied.
-4. Open **Quality report**. Choose a width to compare the last published code with the checked draft. Review the date, tree ID, tested paths, warnings and local timings. Download the JSON report if you need to keep it.
-5. Select **Test and repair with AI** to pass a failing diagnostic to the configured agent. Repairs must preserve test definitions and pass fresh checks. With a hold, even successful changes stay in preview. In History, select **Publish & hold** to check and switch to a specific version.
+3. Choose **Test draft** in the workspace. On a phone, tap **Tests → Test draft**. For the first comparison, Studio replays the published code with a disposable database. The draft gets another fresh database and uploads directory. No production accounts, uploads or database rows are copied.
+4. Choose **View report** or tap **Tests**. On a phone, switch between **Live** and **Draft** to see each screenshot at full width. Choose a width to compare the last published code with the checked draft. Review the date, tree ID, tested paths, warnings and local timings. Download the JSON report if you need to keep it.
+5. Select **Fix with AI** to pass a failing diagnostic to the configured agent. Repairs must preserve test definitions and pass fresh checks. With a hold, even successful changes stay in preview. In History, select **Publish & hold** to check and switch to a specific version.
+
+Terminal edits are checked after a short pause. When a check fails, Studio can repair the draft automatically if you enable **Automatically repair failed terminal edits** in **Site & Access** and save the site settings. This uses the selected AI account and the configured retry limit. After upgrading, opt in again if you previously relied on runtime self-healing for terminal repairs. Managed agent edits retain their existing retry policy.
 
 Existing sites need no new starter files. A supported account signed in through **AI account** can run edits, repairs and visual reviews without a model API key. Local checks also run without a model. Kernbox remains optional. Existing apps that explicitly require VM tests in `tests/kernbox.sql` or `tests/kernbox.lua` still need their configured VM.
 
