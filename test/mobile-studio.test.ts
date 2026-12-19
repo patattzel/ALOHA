@@ -36,7 +36,7 @@ test("Studio touch navigation keeps workspace, settings, status and editor insid
     await page.waitForSelector("#ob-skip-btn");
     await inside(".modal-dialog, #ob-skip-btn, #ob-next-btn");
     await page.tap("#ob-skip-btn");
-    for (const [width, height] of [[320, 568], [390, 844], [430, 390]]) {
+    for (const [width, height] of [[320, 568], [390, 844], [430, 390], [844, 390], [932, 430]]) {
       await page.setViewportSize({ width, height });
       await page.tap("#mob-btn-chat");
       await inside(".nav-tab, .wb-key-btn, .wb-chip, #workbench-xterm, #btn-publish");

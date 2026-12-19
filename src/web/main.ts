@@ -1269,7 +1269,7 @@ function renderAuthScreen(container: HTMLElement): void {
 
 // ==================== TOPBAR ====================
 
-const phoneLayout = window.matchMedia("(max-width: 767px)");
+const phoneLayout = window.matchMedia("(max-width: 767px), (max-width: 980px) and (max-height: 500px)");
 phoneLayout.addEventListener("change", () => renderTopbar());
 
 // Safari can resize only the visual viewport when the software keyboard opens.
