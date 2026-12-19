@@ -1,9 +1,15 @@
-ALOHA Studio brings André Staltz's **ALOHA Stack** (Agents, Lapis/Lua, OpenResty, HTMX, Alpine.js) to Cloudron 10+ as a calm, no-jargon workspace for building and hosting live web apps—including full multi-page apps with user login, RBAC, password resets, and email workflows.
+**ALOHA Studio** is an open-source workspace for building and hosting web apps on your own Cloudron. Describe what you need in plain language, try the result in a private preview and decide when visitors see it.
 
-### Highlights
+Each installation hosts one app, such as a volunteer sign-up page, a member portal or a booking calendar. You can back up, restore and clone each app separately in Cloudron.
 
-- **1 ALOHA Site = 1 Cloudron Installation:** Native Cloudron backups, staging clones, dedicated `sendmail` & `recvmail` mailboxes, and SQLite WAL or PostgreSQL 18 per site.
-- **Isolated previews and release checks** keep edits away from production data. Separate Linux users run live apps, CLI agents and tests. Firefox checks interactions on mobile and desktop. Optional Kernbox VMs run Lua and SQL tests.
-- **Complex Sites Out of the Box:** Built-in `aloha.auth` (registration, `scrypt` passwords, HTTP-only sessions, CSRF protection, password resets, magic links, admin/member roles), `aloha.mail`, `aloha.http`, `aloha.cron`, and `aloha.storage`.
-- **AI account sign-in** supports ChatGPT via Codex, Claude via Claude Code and Google via Antigravity. Use a supported account without a model API key, or choose a provider API or Ollama.
-- **Code + DB Time Machine & Appearance Studio:** 2-way restore (*Design & Features Only* vs. *Full incl. Data*), zero-cost CSS token presets, Click-to-Edit inspector, and hardened self-healing with a 3-attempt circuit breaker.
+### From a first draft to a live app
+
+- **Build with AI.** Start with a blank page or a starter. Ask for changes in plain language or edit the code yourself.
+- **Test before publishing.** Studio checks phone and desktop layouts in Firefox with separate test data. Ask the AI to review the results and fix issues. Kernbox is optional.
+- **Choose what stays live.** Publish when ready, enable automatic publishing after checks pass or hold a working version while you make bigger changes.
+
+### Choose your AI
+
+Sign in with a supported ChatGPT, Claude or Google account without a model API key, or connect a provider API or Ollama. External providers may receive code and test screenshots. Their usage limits and charges apply.
+
+This experimental Cloudron 10+ Community App is inspired by André Staltz’s [ALOHA Stack](https://staltz.com/aloha-stack.html). [Source code and setup guide](https://github.com/patattzel/ALOHA#readme)

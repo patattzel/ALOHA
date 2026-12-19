@@ -2,7 +2,7 @@
   "id": "org.alohastudio.cloudronapp",
   "title": "ALOHA Studio",
   "author": "ALOHA Studio Contributors",
-  "tagline": "Build & host self-healing live OpenResty/Lapis/HTMX web apps with your favorite AI CLI",
+  "tagline": "Build, test and host web apps with AI on your own Cloudron",
   "description": "file://DESCRIPTION.md",
   "changelog": "file://CHANGELOG.md",
   "postInstallMessage": "file://POSTINSTALL.md",

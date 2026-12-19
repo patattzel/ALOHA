@@ -1,23 +1,42 @@
-# ALOHA Studio for Cloudron
+# ALOHA Studio
 
-> **Experimental.** [Set up isolated Kernbox tests and AI repairs](docs/aloha-review.md#automated-kernbox-release-checks). [Design review, release behavior, UI tests and Kernbox](docs/aloha-review.md). New sites start with a minimal page. Existing sites keep their templates. Visitors stay on the published version during edits, even in Turbo.
+**Build, test and host web apps with AI on your own Cloudron.**
 
-**ALOHA Studio** brings **André Staltz’s ALOHA Stack** (**A**gents, **L**apis/Lua, **O**penResty, **H**TMX, **A**lpine.js) to **Cloudron 10+** as a **Community App** designed for **non-programmers** — while giving developers full **Expert Mode**, **bring-your-own LLM CLI**, **defense-in-depth security**, **Code + Database Time Machine versioning**, and **100% native Cloudron backups, mail, databases, and SSO**.
+Describe what people should be able to do in your app. ALOHA Studio turns that request into a working draft you can try, edit and publish. Visitors keep using the published version while you work.
 
----
+ALOHA Studio is an independent, [MIT-licensed](LICENSE) Community App for Cloudron 10+. It takes inspiration from André Staltz’s [ALOHA Stack](https://staltz.com/aloha-stack.html) — **A**gents, **L**apis (Lua), **O**penResty, **H**TMX and **A**lpine.js.
 
-## Core Architecture: 1 ALOHA Site = 1 Cloudron Installation
+> **Experimental.** Try Studio with sample data first. Keep a current Cloudron backup before making major changes to a live app.
 
-- **100% Granular Cloudron Backup, Restore & Cloning:** Restoring or cloning a site to staging affects *only* that single site (code, Git history, SQLite/PostgreSQL database, uploads, and mail config).
-- **Full Native Cloudron Addons per Site:** Dedicated `sendmail` & `recvmail` email (`POST /_hooks/mail`), zero-config **SQLite WAL** or optional **PostgreSQL 18**, **Cloudron OIDC SSO**, and scheduled cron jobs.
-- **Cloudron isolation.** Studio controls credentials and releases. Separate Linux accounts run the live app, CLI agents and isolated OpenResty checks. Each release check starts with fresh SQLite and uploads.
-- **Dual-Origin `httpPorts` Isolation:** Studio runs on the primary domain (`httpPort: 3000` with Cloudron OIDC); the live app & preview run on an isolated `LIVE_DOMAIN` (`httpPorts`, port `3001`), preventing untrusted app scripts from ever reaching Studio cookies or APIs.
-- **Turnkey Complex Multi-Page Sites & Auth (`lua/aloha/*`):** Built-in `aloha.auth` (registration, `scrypt` password hashing via bridge, HTTP-only revocable sessions, CSRF protection, password resets, magic links, `admin`/`member` RBAC), `aloha.mail`, `aloha.http`, `aloha.cron`, `aloha.storage`, and `aloha.db`.
-- **Zero-Build ALOHA UI Kit & €0 Appearance Studio:** Vendored HTMX 2 + Alpine.js 3 + token-driven `theme.css` / `base.css` / `components.css` with 5 built-in presets (*Clean*, *Warm Paper*, *Verein*, *Dark Studio*, *Compact*), live Click-to-Edit picker, and zero LLM cost for visual tweaks.
-- **Bring Your Own LLM CLI:** First-class **ACP (Agent Client Protocol)** + headless CLI adapters (**OpenCode** pre-installed, 1-click installer for **Claude Code**, **OpenAI Codex CLI**, **Google Gemini CLI**, **Custom CLI**), plus built-in **Direct Provider / Cloudron Ollama** structured agent.
-- **2-Way Time Machine & Self-Healing Circuit Breaker:** Audit-Git with model/cost trailers paired with atomic `VACUUM INTO` + `zstd` DB snapshots, *Code Only* vs *Full (Code + Data)* restore, and automatic rollback after 3 failed self-heal attempts in 15 minutes.
+## Install on Cloudron
 
----
+Add this Community App catalog URL to Cloudron 10+ and install **ALOHA Studio**.
+
+```text
+https://raw.githubusercontent.com/patattzel/ALOHA/main/CloudronVersions.json
+```
+
+Each installation hosts **one web app**. You can back up, restore or clone it independently in Cloudron. Open `/_studio` on the app’s domain and sign in with Cloudron to edit it. Visitors use `/`.
+
+## Build your first app
+
+1. Choose **Safe Preview** and [connect your AI account](#connect-an-ai-account-without-a-model-api-key). You can also use a provider API or Ollama.
+2. Start with a blank page or choose a starter. Describe a task in your own words.
+
+   > Build a volunteer sign-up page for our school fair. Show the shifts that still need help. Let volunteers reserve a place from their phone and prevent double bookings.
+
+3. Try booking a shift in the preview. Ask for changes or edit the code yourself. Preview has its own database and uploads.
+4. Choose **Site & Access → Test draft** to check the app. Use **Test and repair with AI** to ask the agent to fix problems. Keep personal information out of test pages because an external AI provider may receive code and screenshots.
+5. In **Safe Preview**, choose **Publish** when you’re ready. **Instant Live** (Turbo) publishes automatically after checks pass. If a check fails, the previous version stays live.
+
+## Check an existing site before publication
+
+Choose **History → Hold live version** before a larger change, especially if you use Instant Live. You can keep working in the preview and run **Site & Access → Test and repair with AI** while visitors use the held version.
+
+**Publish & hold** checks a saved version and switches the live code without replacing your draft. The live database and uploads stay active, so check that older code still works with the current data. **Release hold** resumes normal publishing for future changes. [How holds and restores work](docs/aloha-review.md#hold-a-live-version)
+
+- [Local Firefox checks](docs/aloha-review.md#ui-tests-available-to-agents) run at six screen widths with fresh SQLite data and an empty uploads directory for each release check. Add `ui-checks.json` to test specific tasks such as submitting a form or signing in. With an AI account selected, Studio sends screenshots of test pages to the provider for visual review.
+- [Optional Kernbox checks](docs/aloha-review.md#automated-kernbox-release-checks) run additional Lua and SQL tests in a disposable virtual machine. Only these checks need a separate Kernbox token.
 
 ## Connect an AI account without a model API key
 
@@ -42,28 +61,23 @@ Studio stages each package separately. It checks the vendor SHA-512 digest for a
 
 Swipe vertically inside the workspace or login terminal. Full-screen tools handle wheel events themselves. Tap **Copy** to freeze the currently buffered text. Long-press to select a passage, then tap **Copy selection**, or use **Copy all**. **Done** returns to the running session. The reader contains only text held in the current terminal buffer. Sign-in links and codes can be sensitive. If the browser denies clipboard access, use the system Copy command on the selected text.
 
-## Check an existing site before publication
+## How it works
 
-Choose **History → Hold live version** before making large edits. Run **Site & Access → Test and repair with AI**. In History, **Publish & hold** checks a saved version and switches live code while keeping your draft and current database. **Release hold** resumes normal publication for future changes. [Read about holds and data compatibility](docs/aloha-review.md#hold-a-live-version).
-
-[Local Firefox checks](docs/aloha-review.md#ui-tests-available-to-agents) run at six widths, even without a UI plan. With an AI account selected, screenshots of test pages go to the signed-in provider for visual review. They can include static content and fixtures. Provider usage limits apply. Keep sensitive data out of test pages. Older plans expecting two submissions need updating.
-
-Local release checks run without a Kernbox connection. The [optional Kernbox VM](docs/aloha-review.md#automated-kernbox-release-checks) has separate credentials for creating and deleting guests.
+- Studio keeps Git checkpoints and SQLite snapshots. You can restore code alone or include the saved data.
+- On Cloudron, the live app, AI tools and release checks run under separate Linux accounts. Studio starts and checks the candidate version before routing visitors to it.
+- Apps use Lapis on OpenResty with HTMX and Alpine.js. You can edit the app without a frontend build step. Built-in Lua modules support user accounts, email, storage and scheduled tasks.
 
 ## Documentation
 
-- **[Architecture & Security Specification](docs/architecture.md)** — Dual-origin `httpPorts` isolation, runtime privilege separation, proxies, `aloha.*` bridges, and Cloudron 10+ packaging.
-- **[Design System & UI Kit](docs/design-system.md)** — Zero-build CSS token contract (`theme.css`), component catalog with `data-aloha` picker labels, 5 presets, and WCAG/CDN lints.
-- **[UX Study](docs/ux-study.md)** — Personas, jargon-free vocabulary mapping, 4-tab IA, user journeys, and self-healing trust patterns.
-- **[Interactive UX Prototype](docs/ux-prototype.html)** — Static interactive UI walkthrough.
-- **[Roadmap](ROADMAP.md)** — Completed & upcoming milestones.
-- **[Credits & Inspiration](CREDITS.md)** — Full attribution to André Staltz, OpenResty, Lapis, HTMX, Alpine.js, Cloudron, Kernbox, KernDesk, and ACP.
-
----
+- [Release checks, UI tests and Kernbox setup](docs/aloha-review.md)
+- [Architecture and security](docs/architecture.md)
+- [Design system and UI kit](docs/design-system.md)
+- [UX study](docs/ux-study.md) and [interactive prototype source](docs/ux-prototype.html)
+- [Roadmap](ROADMAP.md) and [credits](CREDITS.md)
 
 ## Local Development & Verification
 
-Prerequisites: Node.js 22+ (24 LTS in Docker/CI), OpenResty + LuaJIT + LuaRocks (`lapis`, `lsqlite3`, `etlua`, `pgmoon`), `sqlite3`, `zstd`, `git`.
+Prerequisites: Node.js 22.12+ (24 LTS in Docker/CI), OpenResty + LuaJIT + LuaRocks (`lapis`, `lsqlite3`, `etlua`, `pgmoon`), `sqlite3`, `zstd`, `git`.
 
 ```bash
 npm ci
@@ -76,16 +90,10 @@ npm run cloudron:verify
 
 For the additional iPhone-profile test, install Playwright WebKit and run `ALOHA_TEST_WEBKIT=1 node --import tsx --test test/terminal-touch.test.ts` after building.
 
-Start locally (dev mode with local sign-in):
+Use local sign-in only in a private development environment.
 
 ```bash
 ALOHA_DEV_AUTH=1 ALOHA_DATA_DIR=./data ALOHA_RUN_DIR=/tmp/aloha-run npm run start
 # Studio UI:  http://127.0.0.1:3000/_studio/
 # Live Site:  http://127.0.0.1:3001
-```
-
-Install on Cloudron 10+ via Community App Catalog:
-
-```text
-https://raw.githubusercontent.com/patattzel/ALOHA/main/CloudronVersions.json
 ```
